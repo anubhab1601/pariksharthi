@@ -5,11 +5,13 @@ export interface QrWorkerRequest {
   requestId: string;
   sessionId: string;
   origin: string;
+  authToken?: string | null;
 }
 
 export interface QrWorkerResponse {
   requestId: string;
   ok: boolean;
+  status?: number;
   error?: string;
   payload?: {
     token: string;
@@ -35,12 +37,16 @@ interface WorkerScopeMinimal {
 const workerScope = globalThis as unknown as WorkerScopeMinimal;
 
 workerScope.addEventListener('message', async (event: MessageEvent<QrWorkerRequest>) => {
-  const { requestId, sessionId, origin } = event.data;
+  const { requestId, sessionId, origin, authToken } = event.data;
   try {
     const res = await fetch(`${origin}/api/sessions/${sessionId}/qr?tokenOnly=1`, {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
     });
 
     const data = (await res.json()) as {
@@ -58,6 +64,7 @@ workerScope.addEventListener('message', async (event: MessageEvent<QrWorkerReque
       workerScope.postMessage({
         requestId,
         ok: false,
+        status: res.status,
         error: data.error || 'Unable to refresh QR code.',
       });
       return;

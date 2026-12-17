@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { resolveQuestionTimings } from './timing';
 import {
   AntiCheatViolationType,
@@ -112,6 +115,16 @@ interface BackendState {
   qrTokens: Map<string, StoredQRTokenRecord>;
   attempts: Map<string, StoredStudentAttempt>;
   joinRateLimits: Map<string, RateBucket>;
+  loadedMtimeMs: number;
+}
+
+interface PersistedExamBackendData {
+  exams: Array<[string, Examination]>;
+  questions: Array<[string, Question]>;
+  sessions: Array<[string, StoredClassroomSession]>;
+  activeSessionByExamId: Array<[string, string]>;
+  qrTokens: Array<[string, StoredQRTokenRecord]>;
+  attempts: Array<[string, StoredStudentAttempt]>;
 }
 
 declare global {
@@ -119,32 +132,143 @@ declare global {
 }
 
 function getSecret(): Buffer {
-  const configured = process.env.QR_TOKEN_SECRET?.trim();
+  const configured =
+    process.env.QR_TOKEN_SECRET?.trim() || process.env.AUTH_SESSION_SECRET?.trim();
   if (configured && configured.length >= 16) {
     return crypto.createHash('sha256').update(configured).digest();
   }
-  return crypto.randomBytes(32);
+  const seed = [
+    process.env.APP_ID?.trim() || '',
+    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() || 'pariksharthi',
+    process.env.NEXT_PUBLIC_FIREBASE_API_KEY?.trim() || '',
+    'pariksharthi-cgu-qr-hmac-v1',
+  ].join(':');
+  return crypto.createHash('sha256').update(seed).digest();
+}
+
+function getExamStoreFilePath(): string {
+  const baseDir = path.resolve(process.cwd(), '.pariksharthi-data');
+  const fileName = process.env.EXAM_STORE_FILENAME?.trim()
+    ? path.basename(process.env.EXAM_STORE_FILENAME.trim())
+    : 'exam-backend.json';
+  const resolved = path.resolve(baseDir, fileName);
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    return path.join(baseDir, 'exam-backend.json');
+  }
+  return resolved;
+}
+
+function getLegacyTmpExamStorePath(): string {
+  const baseDir = path.resolve(os.tmpdir());
+  const fileName = process.env.EXAM_STORE_FILENAME?.trim()
+    ? `pariksharthi-exam-${path.basename(process.env.EXAM_STORE_FILENAME.trim())}`
+    : 'pariksharthi-cgu-exam-backend.json';
+  const resolved = path.resolve(baseDir, fileName);
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    return path.join(baseDir, 'pariksharthi-cgu-exam-backend.json');
+  }
+  return resolved;
+}
+
+function writeAtomicExamJson(filePath: string, serialized: string): number {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  fs.writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, filePath);
+  return fs.statSync(filePath).mtimeMs;
+}
+
+function loadParsedExamData(state: BackendState, raw: string): boolean {
+  if (!raw.trim()) return false;
+  const parsed = JSON.parse(raw) as Partial<PersistedExamBackendData>;
+  state.exams = new Map(Array.isArray(parsed.exams) ? parsed.exams : []);
+  state.questions = new Map(Array.isArray(parsed.questions) ? parsed.questions : []);
+  state.sessions = new Map(Array.isArray(parsed.sessions) ? parsed.sessions : []);
+  state.activeSessionByExamId = new Map(
+    Array.isArray(parsed.activeSessionByExamId) ? parsed.activeSessionByExamId : []
+  );
+  state.qrTokens = new Map(Array.isArray(parsed.qrTokens) ? parsed.qrTokens : []);
+  state.attempts = new Map(Array.isArray(parsed.attempts) ? parsed.attempts : []);
+  return true;
+}
+
+function persistBackendState(state: BackendState): void {
+  const payload: PersistedExamBackendData = {
+    exams: Array.from(state.exams.entries()),
+    questions: Array.from(state.questions.entries()),
+    sessions: Array.from(state.sessions.entries()),
+    activeSessionByExamId: Array.from(state.activeSessionByExamId.entries()),
+    qrTokens: Array.from(state.qrTokens.entries()),
+    attempts: Array.from(state.attempts.entries()),
+  };
+  const serialized = JSON.stringify(payload);
+
+  try {
+    const filePath = getExamStoreFilePath();
+    state.loadedMtimeMs = writeAtomicExamJson(filePath, serialized);
+  } catch {
+    // Keep operating in memory even if workspace path is read-only
+  }
+
+  try {
+    const tmpPath = getLegacyTmpExamStorePath();
+    writeAtomicExamJson(tmpPath, serialized);
+  } catch {
+    // Ignore tmp mirror errors
+  }
+}
+
+function syncBackendStateFromDisk(state: BackendState): void {
+  try {
+    const filePath = getExamStoreFilePath();
+    if (!fs.existsSync(filePath)) {
+      const tmpPath = getLegacyTmpExamStorePath();
+      if (fs.existsSync(tmpPath)) {
+        const tmpRaw = fs.readFileSync(tmpPath, 'utf8');
+        if (loadParsedExamData(state, tmpRaw)) {
+          persistBackendState(state);
+        }
+      }
+      return;
+    }
+    const stat = fs.statSync(filePath);
+    if (stat.mtimeMs === state.loadedMtimeMs) return;
+
+    const raw = fs.readFileSync(filePath, 'utf8');
+    if (loadParsedExamData(state, raw)) {
+      state.loadedMtimeMs = stat.mtimeMs;
+    }
+  } catch {
+    // Ignore malformed disk file and keep current state
+  }
 }
 
 function initBackend(): BackendState {
-  if (globalThis.__pariksharthiBackendState) {
-    return globalThis.__pariksharthiBackendState;
+  if (!globalThis.__pariksharthiBackendState) {
+    const state: BackendState = {
+      hmacSecret: getSecret(),
+      exams: new Map<string, Examination>(),
+      questions: new Map<string, Question>(),
+      sessions: new Map<string, StoredClassroomSession>(),
+      activeSessionByExamId: new Map<string, string>(),
+      qrTokens: new Map<string, StoredQRTokenRecord>(),
+      attempts: new Map<string, StoredStudentAttempt>(),
+      joinRateLimits: new Map<string, RateBucket>(),
+      loadedMtimeMs: -1,
+    };
+    syncBackendStateFromDisk(state);
+    globalThis.__pariksharthiBackendState = state;
+  } else {
+    syncBackendStateFromDisk(globalThis.__pariksharthiBackendState);
   }
+  return globalThis.__pariksharthiBackendState;
+}
 
-  // Start with clean, empty maps — no hardcoded examinations, questions, or live sessions
-  const state: BackendState = {
-    hmacSecret: getSecret(),
-    exams: new Map<string, Examination>(),
-    questions: new Map<string, Question>(),
-    sessions: new Map<string, StoredClassroomSession>(),
-    activeSessionByExamId: new Map<string, string>(),
-    qrTokens: new Map<string, StoredQRTokenRecord>(),
-    attempts: new Map<string, StoredStudentAttempt>(),
-    joinRateLimits: new Map<string, RateBucket>(),
-  };
-
-  globalThis.__pariksharthiBackendState = state;
-  return state;
+export function resetExamBackendForTests(): void {
+  globalThis.__pariksharthiBackendState = undefined;
 }
 
 function hashToken(token: string): string {
@@ -183,6 +307,7 @@ function evaluateSessionAutoRelease(
   now: number
 ): void {
   const state = initBackend();
+  let mutated = false;
 
   // Auto-close live session once shared durationEndAt has elapsed
   if (
@@ -209,10 +334,17 @@ function evaluateSessionAutoRelease(
       timestamp: now,
       message: `Examination time ended automatically for ${session.exam.title}.`,
     });
+    mutated = true;
   }
 
-  if (session.exam.resultsPublished) return;
-  if (!session.exam.autoReleaseResultsOnEnd) return;
+  if (session.exam.resultsPublished) {
+    if (mutated) persistBackendState(state);
+    return;
+  }
+  if (!session.exam.autoReleaseResultsOnEnd) {
+    if (mutated) persistBackendState(state);
+    return;
+  }
 
   const durationElapsed = session.durationEndAt !== null && now >= session.durationEndAt;
   const allSubmittedAndClosed = session.status === 'Closed';
@@ -224,6 +356,11 @@ function evaluateSessionAutoRelease(
       timestamp: now,
       message: `Results auto-released to students upon completion of ${session.exam.title}.`,
     });
+    mutated = true;
+  }
+
+  if (mutated) {
+    persistBackendState(state);
   }
 }
 
@@ -497,6 +634,7 @@ export function createOrStartClassroomSession(input: {
   state.sessions.set(sessionId, session);
   state.activeSessionByExamId.set(exam.id, sessionId);
   state.exams.set(exam.id, normalizedExam);
+  persistBackendState(state);
 
   return { session: toPublicSession(session) };
 }
@@ -584,6 +722,7 @@ export function updateClassroomSessionStatus(
     });
   }
 
+  persistBackendState(state);
   return { session: toPublicSession(session) };
 }
 
@@ -635,6 +774,10 @@ export function deleteClassroomSessionsByExamId(input: {
     state.activeSessionByExamId.delete(input.examId);
   }
 
+  if (toDelete.length > 0 || input.examId) {
+    persistBackendState(state);
+  }
+
   return { deletedCount: toDelete.length };
 }
 
@@ -684,6 +827,7 @@ export function stopClassroomSessionEarly(sessionId: string): {
   });
 
   evaluateSessionAutoRelease(session, now);
+  persistBackendState(state);
 
   const details = getClassroomSessionDetails(session.id);
   return {
@@ -709,6 +853,7 @@ export function toggleSessionResultsPublished(
       ? `Results released to students for ${session.exam.title}.`
       : `Results hidden from students for ${session.exam.title}.`,
   });
+  persistBackendState(state);
   return toPublicSession(session);
 }
 
@@ -722,6 +867,7 @@ export function updateSessionAutoRelease(
   session.exam = { ...session.exam, autoReleaseResultsOnEnd: enabled };
   state.exams.set(session.exam.id, session.exam);
   evaluateSessionAutoRelease(session, Date.now());
+  persistBackendState(state);
   return toPublicSession(session);
 }
 
@@ -874,6 +1020,7 @@ export function issueDynamicQRToken(sessionId: string): {
     expiresAt,
     consumed: false,
   });
+  persistBackendState(state);
 
   return {
     token,
@@ -996,6 +1143,7 @@ export function joinSessionWithQRToken(input: {
         };
       }
       syncAttemptTimersInternal(existing, session, now);
+      persistBackendState(state);
       return { attempt: toPublicAttempt(existing, now) };
     }
   }
@@ -1102,6 +1250,7 @@ export function joinSessionWithQRToken(input: {
       ? `${attempt.studentName} (${attempt.rollNo}) joined the classroom waiting room via QR.`
       : `${attempt.studentName} (${attempt.rollNo}) authenticated via classroom QR.`,
   });
+  persistBackendState(state);
 
   return { attempt: toPublicAttempt(attempt, now) };
 }
@@ -1530,12 +1679,14 @@ export function handleAttemptAction(input: {
       }
     }
 
+    persistBackendState(state);
     return { attempt: toPublicAttempt(attempt, now) };
   }
 
   const currentQ = attempt.orderedQuestions[attempt.currentQuestionIndex];
   if (!currentQ) {
     finalizeAndGradeAttempt(attempt, session, now);
+    persistBackendState(state);
     return { attempt: toPublicAttempt(attempt, now) };
   }
 
@@ -1576,6 +1727,7 @@ export function handleAttemptAction(input: {
     }
   }
 
+  persistBackendState(state);
   return { attempt: toPublicAttempt(attempt, now) };
 }
 
@@ -1618,6 +1770,7 @@ export function performTeacherAttemptAction(input: {
       timestamp: now,
       message: `Faculty cleared anti-cheat flags for ${target.studentName} (${target.rollNo}).`,
     });
+    persistBackendState(state);
     return { ok: true };
   }
 
@@ -1631,6 +1784,7 @@ export function performTeacherAttemptAction(input: {
       timestamp: now,
       message: `Faculty sent warning to ${target.studentName} (${target.rollNo}).`,
     });
+    persistBackendState(state);
     return { ok: true };
   }
 
@@ -1646,6 +1800,7 @@ export function performTeacherAttemptAction(input: {
         timestamp: now,
         message: `Faculty force-submitted examination for ${target.studentName} (${target.rollNo}).`,
       });
+      persistBackendState(state);
     }
     return { ok: true };
   }
@@ -1698,6 +1853,7 @@ export function submitAttemptExplicitly(
 
   syncAttemptTimersInternal(attempt, session, now);
   finalizeAndGradeAttempt(attempt, session, now);
+  persistBackendState(state);
 
   return { attempt: toPublicAttempt(attempt, now) };
 }
@@ -1894,6 +2050,7 @@ export function updateTeacherStudentResultEvaluation(input: {
         percentage,
         passed,
       };
+      persistBackendState(state);
       return { ok: true, result: attempt.result };
     }
   }

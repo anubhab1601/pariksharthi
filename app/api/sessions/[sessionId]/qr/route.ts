@@ -37,9 +37,10 @@ export async function POST(
 
     const issued = issueDynamicQRToken(sessionId);
     if (issued.error || !issued.token) {
+      const notFound = /not found/i.test(issued.error ?? '');
       return NextResponse.json(
         { error: issued.error ?? 'Unable to generate classroom QR token.' },
-        { status: 400 }
+        { status: notFound ? 404 : 400 }
       );
     }
 

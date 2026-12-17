@@ -40,10 +40,12 @@ interface PrefetchedQr extends QrPayload {
 
 export default function ClassroomQRDisplayPage() {
   const params = useParams<{ id: string }>();
-  const { examinations, questions, teacherProfile, updateExamination } = usePariksharthi();
+  const { examinations, questions, teacherProfile, updateExamination, hydrated } = usePariksharthi();
   const { authUser, authToken, authReady } = useFirebase();
 
-  const exam = examinations.find((e) => e.id === params.id) ?? examinations[0];
+  const exam = hydrated
+    ? examinations.find((e) => e.id === params.id) ?? examinations[0]
+    : undefined;
 
   const [session, setSession] = useState<PublicClassroomSession | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -59,6 +61,7 @@ export default function ClassroomQRDisplayPage() {
   const prefetchedRef = useRef<PrefetchedQr | null>(null);
   const fetchInFlightRef = useRef<boolean>(false);
   const prefetchInFlightRef = useRef<boolean>(false);
+  const recoveryInFlightRef = useRef<Promise<PublicClassroomSession | null> | null>(null);
   const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
   const workerRef = useRef<Worker | null>(null);
   const workerPendingRef = useRef<
@@ -148,6 +151,71 @@ export default function ClassroomQRDisplayPage() {
     [applySessionSync]
   );
 
+  const recoverClassroomSession = useCallback(
+    async (desiredStatus?: ClassroomSessionStatus): Promise<PublicClassroomSession | null> => {
+      if (!exam) return null;
+      if (recoveryInFlightRef.current) {
+        return recoveryInFlightRef.current;
+      }
+
+      const promise = (async () => {
+        const examQuestions = (exam.questionIds ?? [])
+          .map((qId) => questions.find((q) => q.id === qId))
+          .filter((q): q is NonNullable<typeof q> => Boolean(q));
+
+        const result = await safeFetchJson<{ session?: PublicClassroomSession; error?: string }>(
+          '/api/sessions',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            },
+            body: JSON.stringify({
+              exam,
+              questions: examQuestions,
+              teacherName: authUser?.name || teacherProfile.fullName,
+              teacherEmail: authUser?.email,
+              status: desiredStatus ?? (session?.status === 'Live' ? 'Live' : 'Waiting for Students'),
+            }),
+          }
+        );
+
+        if (!result.ok || !result.data?.session) {
+          return null;
+        }
+
+        const created = result.data.session;
+        applySessionSync(created);
+        setErrorMsg(null);
+        updateExamination(exam.id, {
+          status: created.status === 'Closed' ? 'Completed' : 'Live',
+          activeSessionId: created.id,
+        });
+        window.dispatchEvent(new Event('pariksharthi:sessions-changed'));
+        return created;
+      })();
+
+      recoveryInFlightRef.current = promise;
+      try {
+        return await promise;
+      } finally {
+        recoveryInFlightRef.current = null;
+      }
+    },
+    [
+      exam,
+      questions,
+      authToken,
+      authUser?.name,
+      authUser?.email,
+      teacherProfile.fullName,
+      session?.status,
+      applySessionSync,
+      updateExamination,
+    ]
+  );
+
   const precomputeViaWorker = useCallback(
     async (sessionId: string): Promise<PrefetchedQr | null> => {
       const worker = workerRef.current;
@@ -171,6 +239,7 @@ export default function ClassroomQRDisplayPage() {
           requestId,
           sessionId,
           origin: window.location.origin,
+          authToken,
         };
         worker.postMessage(request);
       });
@@ -185,46 +254,73 @@ export default function ClassroomQRDisplayPage() {
 
       return workerResult;
     },
-    []
+    [authToken]
   );
 
   const fetchQrFromServer = useCallback(
     async (sessionId: string): Promise<PrefetchedQr | null> => {
-      const workerQr = await precomputeViaWorker(sessionId);
-      if (workerQr) {
-        return workerQr;
-      }
+      const requestQrOnce = async (targetSessionId: string) => {
+        const workerQr = await precomputeViaWorker(targetSessionId);
+        if (workerQr) {
+          return { qr: workerQr, status: 200, error: null as string | null };
+        }
+        const res = await safeFetchJson<QrPayload & { error?: string }>(
+          `/api/sessions/${targetSessionId}/qr`,
+          {
+            method: 'POST',
+            cache: 'no-store',
+            headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+          }
+        );
+        if (!res.ok || !res.data?.qrDataUrl) {
+          return {
+            qr: null as PrefetchedQr | null,
+            status: res.status,
+            error: res.error || 'Unable to refresh QR code.',
+          };
+        }
+        const qrUrl = res.data.qrDataUrl;
+        if (typeof window !== 'undefined') {
+          const preloadImg = new window.Image();
+          preloadImg.src = qrUrl;
+          if (typeof preloadImg.decode === 'function') {
+            await preloadImg.decode().catch(() => {});
+          }
+        }
+        return {
+          qr: {
+            qrDataUrl: qrUrl,
+            joinUrl: res.data.joinUrl,
+            token: res.data.token,
+            ttlSeconds: res.data.ttlSeconds ?? 10,
+            serverNow: res.data.serverNow,
+            session: res.data.session,
+            fetchedAt: Date.now(),
+          },
+          status: res.status,
+          error: null as string | null,
+        };
+      };
 
-      const result = await safeFetchJson<QrPayload & { error?: string }>(
-        `/api/sessions/${sessionId}/qr`,
-        { method: 'POST', cache: 'no-store' }
-      );
-      if (!result.ok || !result.data?.qrDataUrl) {
-        setErrorMsg(result.error || 'Unable to refresh QR code.');
-        return null;
-      }
-
-      const qrUrl = result.data.qrDataUrl;
-      // Pre-decode the QR Data URL offscreen so the swap renders in a single frame with zero flicker
-      if (typeof window !== 'undefined') {
-        const preloadImg = new window.Image();
-        preloadImg.src = qrUrl;
-        if (typeof preloadImg.decode === 'function') {
-          await preloadImg.decode().catch(() => {});
+      let attempt = await requestQrOnce(sessionId);
+      if (
+        !attempt.qr &&
+        (attempt.status === 404 || /session not found/i.test(attempt.error || ''))
+      ) {
+        const recovered = await recoverClassroomSession();
+        if (recovered && recovered.status !== 'Closed') {
+          attempt = await requestQrOnce(recovered.id);
         }
       }
 
-      return {
-        qrDataUrl: qrUrl,
-        joinUrl: result.data.joinUrl,
-        token: result.data.token,
-        ttlSeconds: result.data.ttlSeconds ?? 10,
-        serverNow: result.data.serverNow,
-        session: result.data.session,
-        fetchedAt: Date.now(),
-      };
+      if (!attempt.qr) {
+        setErrorMsg(attempt.error || 'Unable to refresh QR code.');
+        return null;
+      }
+
+      return attempt.qr;
     },
-    [precomputeViaWorker]
+    [precomputeViaWorker, authToken, recoverClassroomSession]
   );
 
   const refreshQrNow = useCallback(
@@ -262,7 +358,7 @@ export default function ClassroomQRDisplayPage() {
 
   // Ensure a classroom session exists on the server for this exam
   useEffect(() => {
-    if (!authReady || !exam) return;
+    if (!authReady || !hydrated || !exam) return;
     let active = true;
 
     const initSession = async () => {
@@ -296,6 +392,7 @@ export default function ClassroomQRDisplayPage() {
       }
 
       const created = result.data.session;
+      setErrorMsg(null);
       applySessionSync(created);
       updateExamination(exam.id, {
         status: created.status === 'Closed' ? 'Completed' : 'Live',
@@ -309,9 +406,9 @@ export default function ClassroomQRDisplayPage() {
     return () => {
       active = false;
     };
-    // Only re-initialize if exam.id changes
+    // Only re-initialize if exam.id or hydration completes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authReady, exam?.id]);
+  }, [authReady, hydrated, exam?.id]);
 
   // Smooth 10s countdown with 3-second early Web Worker pre-computation & zero-latency swap
   useEffect(() => {
@@ -376,12 +473,16 @@ export default function ClassroomQRDisplayPage() {
     const sessionId = session.id;
     const poller = window.setInterval(async () => {
       if (document.visibilityState === 'hidden') return;
-      const result = await safeFetchJson<{ session?: PublicClassroomSession }>(
+      const result = await safeFetchJson<{ session?: PublicClassroomSession; error?: string }>(
         `/api/sessions/${sessionId}`,
-        { cache: 'no-store' }
+        {
+          cache: 'no-store',
+          headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+        }
       );
       if (result.ok && result.data?.session) {
         const latest = result.data.session;
+        setErrorMsg(null);
         applySessionSync(latest);
         if (latest.status === 'Closed' && exam) {
           updateExamination(exam.id, {
@@ -390,30 +491,60 @@ export default function ClassroomQRDisplayPage() {
           });
           window.dispatchEvent(new Event('pariksharthi:sessions-changed'));
         }
+      } else if (
+        result.status === 404 ||
+        /session not found/i.test(result.error || '')
+      ) {
+        const recovered = await recoverClassroomSession();
+        if (recovered && recovered.status !== 'Closed') {
+          await refreshQrNow(recovered.id);
+        }
       }
     }, 3000);
     return () => window.clearInterval(poller);
-  }, [session?.id, exam, updateExamination, applySessionSync]);
+  }, [
+    session?.id,
+    exam,
+    authToken,
+    updateExamination,
+    applySessionSync,
+    recoverClassroomSession,
+    refreshQrNow,
+  ]);
 
   const handleStatusChange = async (nextStatus: ClassroomSessionStatus) => {
     if (!session) return;
-    const result = await safeFetchJson<{ session?: PublicClassroomSession; error?: string }>(
-      `/api/sessions/${session.id}`,
-      {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
-        body: JSON.stringify(
-          nextStatus === 'Closed'
-            ? { status: 'Closed', stopEarly: true }
-            : { status: nextStatus }
-        ),
+    const sendPatch = (targetId: string) =>
+      safeFetchJson<{ session?: PublicClassroomSession; error?: string }>(
+        `/api/sessions/${targetId}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify(
+            nextStatus === 'Closed'
+              ? { status: 'Closed', stopEarly: true }
+              : { status: nextStatus }
+          ),
+        }
+      );
+
+    let result = await sendPatch(session.id);
+    if (
+      !result.ok &&
+      (result.status === 404 || /session not found/i.test(result.error || ''))
+    ) {
+      const recovered = await recoverClassroomSession(nextStatus);
+      if (recovered) {
+        result = await sendPatch(recovered.id);
       }
-    );
+    }
+
     if (result.ok && result.data?.session) {
       const updated = result.data.session;
+      setErrorMsg(null);
       applySessionSync(updated);
       if (exam) {
         updateExamination(exam.id, {
@@ -423,7 +554,7 @@ export default function ClassroomQRDisplayPage() {
       }
       window.dispatchEvent(new Event('pariksharthi:sessions-changed'));
       if (nextStatus !== 'Closed') {
-        await refreshQrNow(session.id);
+        await refreshQrNow(updated.id);
       }
     } else if (result.error) {
       setErrorMsg(result.error);
@@ -440,6 +571,14 @@ export default function ClassroomQRDisplayPage() {
       // Ignore clipboard error
     }
   };
+
+  if (!hydrated) {
+    return (
+      <main className="flex-1 p-8 max-w-5xl w-full mx-auto">
+        <p className="text-sm text-on-surface-variant">Loading classroom session...</p>
+      </main>
+    );
+  }
 
   if (!exam) {
     return (
