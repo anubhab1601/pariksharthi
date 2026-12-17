@@ -1,0 +1,175 @@
+/**
+ * Dirty Dozen Firestore Security Rules Verification Specification
+ * Run with Firebase Emulator Suite (`@firebase/rules-unit-testing`) when testing locally.
+ */
+export interface DirtyDozenCase {
+  id: number;
+  name: string;
+  actorUid: string | null;
+  emailVerified: boolean;
+  operation: 'get' | 'list' | 'create' | 'update' | 'delete';
+  path: string;
+  payload?: Record<string, unknown>;
+  expected: 'PERMISSION_DENIED';
+}
+
+export const DIRTY_DOZEN_PAYLOADS: DirtyDozenCase[] = [
+  {
+    id: 1,
+    name: 'Self-Assigned Admin Escalation',
+    actorUid: 'student1',
+    emailVerified: true,
+    operation: 'create',
+    path: 'users/student1',
+    payload: {
+      uid: 'student1',
+      displayName: 'Student One',
+      role: 'admin',
+      institution: 'NIE',
+      departmentOrCourse: 'CS',
+      semesterOrDesignation: 'Sem V',
+      rollOrEmployeeId: 'CS001',
+      onboardingCompleted: true,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 2,
+    name: 'Shadow Field Injection',
+    actorUid: 'student1',
+    emailVerified: true,
+    operation: 'update',
+    path: 'users/student1',
+    payload: { displayName: 'Student One', isVerified: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 3,
+    name: 'Cross-User PII Snooping',
+    actorUid: 'student2',
+    emailVerified: true,
+    operation: 'get',
+    path: 'users/student1/private/info',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 4,
+    name: 'Identity Spoofing on Exam Create',
+    actorUid: 'teacher1',
+    emailVerified: true,
+    operation: 'create',
+    path: 'examinations/exam1',
+    payload: {
+      id: 'exam1',
+      ownerId: 'teacher2',
+      title: 'Forged Exam',
+      subject: 'CS',
+      subjectCode: 'CS-101',
+      courseClass: 'Sem I',
+      durationMinutes: 60,
+      totalMarks: 50,
+      status: 'Draft',
+      resultsPublished: false,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 5,
+    name: 'Post-Submission Score Tampering',
+    actorUid: 'student1',
+    emailVerified: true,
+    operation: 'update',
+    path: 'submissions/sub1',
+    payload: { score: 60 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 6,
+    name: 'Orphaned Exam Submission',
+    actorUid: 'student1',
+    emailVerified: true,
+    operation: 'create',
+    path: 'submissions/sub_orphan',
+    payload: {
+      id: 'sub_orphan',
+      studentUid: 'student1',
+      examId: 'non_existent_exam',
+      receiptId: '#PRK-9999',
+      examTitle: 'Orphan',
+      subjectCode: 'CS-000',
+      answeredCount: 10,
+      totalQuestions: 10,
+      score: 20,
+      totalMarks: 20,
+      status: 'submitted',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 7,
+    name: 'Unverified Admin Email Spoof',
+    actorUid: 'spoof_admin',
+    emailVerified: false,
+    operation: 'update',
+    path: 'platformConfig/global',
+    payload: { requireInstitutionalDomain: false },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 8,
+    name: 'ID Poisoning Attack',
+    actorUid: 'teacher1',
+    emailVerified: true,
+    operation: 'create',
+    path: `examinations/${'bad id! '.repeat(50)}`,
+    payload: { id: 'bad', ownerId: 'teacher1' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 9,
+    name: 'Client Timestamp Forgery',
+    actorUid: 'teacher1',
+    emailVerified: true,
+    operation: 'create',
+    path: 'examinations/exam_backdated',
+    payload: {
+      id: 'exam_backdated',
+      ownerId: 'teacher1',
+      createdAt: '2020-01-01T00:00:00Z',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 10,
+    name: 'Immutable Owner Overwrite',
+    actorUid: 'teacher1',
+    emailVerified: true,
+    operation: 'update',
+    path: 'questions/q1',
+    payload: { ownerId: 'teacher2' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 11,
+    name: 'Unbounded Array Exhaustion',
+    actorUid: 'teacher1',
+    emailVerified: true,
+    operation: 'create',
+    path: 'questions/q_huge',
+    payload: {
+      id: 'q_huge',
+      ownerId: 'teacher1',
+      options: Array.from({ length: 20 }, (_, i) => `Opt ${i}`),
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 12,
+    name: 'Blanket List Scraping on Submissions',
+    actorUid: 'student1',
+    emailVerified: true,
+    operation: 'list',
+    path: 'submissions',
+    expected: 'PERMISSION_DENIED',
+  },
+];

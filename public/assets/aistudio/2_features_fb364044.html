@@ -1,0 +1,204 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Features — PARIKSHARTHI</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#3730A3',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#E3DFFF',
+        'on-primary-container': '#1F00A4',
+        'secondary': '#0369A1',
+        'on-secondary': '#FFFFFF',
+        'secondary-container': '#E0F2FE',
+        'on-secondary-container': '#003351',
+        'background': '#F8F9FF',
+        'on-background': '#0B1C30',
+        'surface': '#F8F9FF',
+        'surface-dim': '#E5EEFF',
+        'surface-bright': '#FFFFFF',
+        'surface-container-lowest': '#FFFFFF',
+        'surface-container-low': '#EFF4FF',
+        'surface-container': '#E5EEFF',
+        'surface-container-high': '#DCE9FF',
+        'surface-container-highest': '#D3E4FE',
+        'on-surface': '#0B1C30',
+        'surface-variant': '#E4E0F3',
+        'on-surface-variant': '#464554',
+        'outline': '#737182',
+        'outline-variant': '#CBD5E1',
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#14532D',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#78350F',
+        'error': '#BA1A1A',
+        'on-error': '#FFFFFF',
+        'error-container': '#FFDAD6',
+        'on-error-container': '#93000A',
+        'inverse-surface': '#213145',
+        'inverse-on-surface': '#EAF1FF',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '64px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Manrope"', 'sans-serif'],
+        'headline': ['"Manrope"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['44px', { lineHeight: '52px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '32px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'headline-sm': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-sm': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'mono-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Manrope:wght@600;700&amp;family=Source+Code+Pro:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-surface-container-lowest text-on-surface font-body antialiased">
+  <div class="min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+    <header class="sticky top-0 z-30 bg-surface-container-lowest border-b border-outline-variant">
+      <div class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
+        <a href="#top" class="flex items-center gap-2.5">
+          <span class="w-9 h-9 rounded bg-primary text-on-primary inline-flex items-center justify-center"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">school</span></span>
+          <span class="font-headline text-title-lg text-on-surface tracking-tight">PARIKSHARTHI</span>
+        </a>
+        <nav aria-label="Primary" class="hidden md:flex items-center gap-8">
+          <a href="#features" aria-current="page" class="font-label text-label-lg text-primary">Features</a>
+          <a href="#how-it-works" class="font-label text-label-lg text-on-surface-variant hover:text-on-surface">How It Works</a>
+          <a href="#about" class="font-label text-label-lg text-on-surface-variant hover:text-on-surface">About</a>
+        </nav>
+        <div class="flex items-center gap-3">
+          <a href="#login" class="hidden sm:inline-flex px-4 py-2 rounded font-label text-label-lg text-on-surface hover:bg-surface-container-low">Login</a>
+          <a href="#get-started" class="inline-flex px-5 py-2.5 rounded bg-primary text-on-primary font-label text-label-lg hover:opacity-95">Get Started</a>
+        </div>
+      </div>
+    </header>
+
+    <main class="flex-1 bg-surface py-16">
+      <div class="max-w-7xl mx-auto px-6 flex flex-col gap-12">
+        <div class="max-w-2xl">
+          <p class="font-label text-label-md text-primary">Platform Capabilities</p>
+          <h1 class="font-display text-display-lg-mobile md:text-display-lg text-on-surface mt-2">Built for every stage of academic assessment</h1>
+          <p class="font-body text-body-lg text-on-surface-variant mt-3">From question authoring and AI assistance to calm live monitoring and automated grading.</p>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <article class="bg-surface-container-lowest border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+            <span class="material-symbols-outlined text-[24px] text-primary" aria-hidden="true">edit_document</span>
+            <h2 class="font-title text-title-lg text-on-surface">Smart Examination Creation</h2>
+            <p class="font-body text-body-md text-on-surface-variant">Structured 5-step builder with marks, negative marking, attempts, and explicit rules.</p>
+          </article>
+          <article class="bg-surface-container-lowest border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+            <span class="material-symbols-outlined text-[24px] text-primary" aria-hidden="true">quiz</span>
+            <h2 class="font-title text-title-lg text-on-surface">Question Bank Management</h2>
+            <p class="font-body text-body-md text-on-surface-variant">Tag questions by subject, topic, difficulty, and type, or bulk import via CSV/Excel.</p>
+          </article>
+          <article class="bg-surface-container-lowest border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+            <span class="material-symbols-outlined text-[24px] text-primary" aria-hidden="true">auto_awesome</span>
+            <h2 class="font-title text-title-lg text-on-surface">AI-Assisted Question Generation</h2>
+            <p class="font-body text-body-md text-on-surface-variant">Generate draft questions and answer keys with mandatory teacher review before publishing.</p>
+          </article>
+          <article class="bg-surface-container-lowest border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+            <span class="material-symbols-outlined text-[24px] text-secondary" aria-hidden="true">shuffle</span>
+            <h2 class="font-title text-title-lg text-on-surface">Randomized Examinations</h2>
+            <p class="font-body text-body-md text-on-surface-variant">Shuffle question sequences and answer options uniquely for every student session.</p>
+          </article>
+          <article class="bg-surface-container-lowest border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+            <span class="material-symbols-outlined text-[24px] text-secondary" aria-hidden="true">calendar_month</span>
+            <h2 class="font-title text-title-lg text-on-surface">Examination Scheduling</h2>
+            <p class="font-body text-body-md text-on-surface-variant">Set exact start/end windows and share verified links or QR codes with classes.</p>
+          </article>
+          <article class="bg-surface-container-lowest border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+            <span class="material-symbols-outlined text-[24px] text-secondary" aria-hidden="true">monitoring</span>
+            <h2 class="font-title text-title-lg text-on-surface">Live Monitoring</h2>
+            <p class="font-body text-body-md text-on-surface-variant">Track active students, submission status, and integrity events in real time.</p>
+          </article>
+          <article class="bg-surface-container-lowest border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+            <span class="material-symbols-outlined text-[24px] text-success" aria-hidden="true">grading</span>
+            <h2 class="font-title text-title-lg text-on-surface">Automated Evaluation</h2>
+            <p class="font-body text-body-md text-on-surface-variant">Instant scoring for MCQs and True/False, paired with structured descriptive grading.</p>
+          </article>
+          <article class="bg-surface-container-lowest border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+            <span class="material-symbols-outlined text-[24px] text-success" aria-hidden="true">bar_chart</span>
+            <h2 class="font-title text-title-lg text-on-surface">Result Analytics</h2>
+            <p class="font-body text-body-md text-on-surface-variant">Score distributions, pass percentages, question-wise accuracy, and CSV exports.</p>
+          </article>
+          <article class="bg-surface-container-lowest border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+            <span class="material-symbols-outlined text-[24px] text-success" aria-hidden="true">verified_user</span>
+            <h2 class="font-title text-title-lg text-on-surface">Secure Examination Sessions</h2>
+            <p class="font-body text-body-md text-on-surface-variant">Continuous auto-save, connection recovery, and timestamped submission receipts.</p>
+          </article>
+        </div>
+      </div>
+    </main>
+
+    <footer class="bg-surface-container-lowest border-t border-outline-variant py-8">
+      <div class="max-w-7xl mx-auto px-6 flex flex-wrap items-center justify-between gap-4">
+        <span class="font-headline text-title-sm text-on-surface">PARIKSHARTHI · Smarter Examinations. Fairer Assessments.</span>
+        <span class="font-body text-body-sm text-on-surface-variant">Privacy Policy · Terms of Service</span>
+      </div>
+    </footer>
+  </div>
+
+
+</body></html>

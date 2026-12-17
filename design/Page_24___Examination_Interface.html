@@ -1,0 +1,309 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Examination Interface — PARIKSHARTHI</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="1a49cf57a40257f9===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#3730A3',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#E3DFFF',
+        'on-primary-container': '#1F00A4',
+        'secondary': '#0369A1',
+        'on-secondary': '#FFFFFF',
+        'secondary-container': '#E0F2FE',
+        'on-secondary-container': '#003351',
+        'background': '#F8F9FF',
+        'on-background': '#0B1C30',
+        'surface': '#F8F9FF',
+        'surface-dim': '#E5EEFF',
+        'surface-bright': '#FFFFFF',
+        'surface-container-lowest': '#FFFFFF',
+        'surface-container-low': '#EFF4FF',
+        'surface-container': '#E5EEFF',
+        'surface-container-high': '#DCE9FF',
+        'surface-container-highest': '#D3E4FE',
+        'on-surface': '#0B1C30',
+        'surface-variant': '#E4E0F3',
+        'on-surface-variant': '#464554',
+        'outline': '#737182',
+        'outline-variant': '#CBD5E1',
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#14532D',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#78350F',
+        'error': '#BA1A1A',
+        'on-error': '#FFFFFF',
+        'error-container': '#FFDAD6',
+        'on-error-container': '#93000A',
+        'inverse-surface': '#213145',
+        'inverse-on-surface': '#EAF1FF',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '64px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Manrope"', 'sans-serif'],
+        'headline': ['"Manrope"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['44px', { lineHeight: '52px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '32px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'headline-sm': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-sm': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'mono-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Manrope:wght@600;700&amp;family=Source+Code+Pro:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <div class="min-h-screen flex flex-col">
+
+    <!-- Focused Examination Header -->
+    <header class="sticky top-0 z-30 bg-surface-container-lowest border-b border-outline-variant">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+        <div class="flex items-center gap-3 min-w-0">
+          <span class="w-8 h-8 rounded bg-primary text-on-primary inline-flex items-center justify-center shrink-0">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">school</span>
+          </span>
+          <div class="min-w-0">
+            <p class="font-title text-title-sm text-on-surface truncate" data-design-text-token="title-sm">Data Structures and Algorithms — Mid Semester Examination</p>
+            <p class="font-body text-body-sm text-on-surface-variant hidden sm:block" data-design-text-token="body-sm">Candidate: Anubhab Roy · Roll No: CS2024014</p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-3 shrink-0">
+          <!-- Save / Sync Status -->
+          <div id="sync-status" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-success-container text-on-success-container">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">cloud_done</span>
+            <span class="font-label text-label-sm" data-design-text-token="label-sm">All answers saved</span>
+          </div>
+
+          <!-- Calm Remaining Time Pill -->
+          <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded bg-surface-container-low border border-outline-variant">
+            <span class="material-symbols-outlined text-[18px] text-primary" aria-hidden="true">schedule</span>
+            <span class="font-mono text-mono-md text-on-surface tabular-nums" id="exam-timer" data-design-text-token="mono-md">01:14:32</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Distraction-Free Examination Workspace -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 lg:py-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+      <!-- Question Area (8 Columns) -->
+      <section aria-label="Current Question" class="lg:col-span-8 bg-surface-container-lowest border border-outline-variant rounded-md p-6 sm:p-8 flex flex-col gap-6">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-outline-variant">
+          <div class="flex items-center gap-3">
+            <span class="font-headline text-headline-sm text-on-surface tabular-nums" data-design-text-token="headline-sm">Question 4 of 30</span>
+            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-label text-label-sm">Single Choice MCQ</span>
+          </div>
+          <span class="font-label text-label-md text-on-surface-variant tabular-nums" data-design-text-token="label-md">2 Marks · No negative marking</span>
+        </div>
+
+        <div class="flex flex-col gap-3">
+          <p class="font-body text-body-lg text-on-surface leading-relaxed" data-design-text-token="body-lg">
+            In a height-balanced AVL tree containing <span class="font-mono text-mono-md">n</span> nodes, what is the worst-case time complexity to perform an insertion followed by the required single or double rotation to restore balance?
+          </p>
+        </div>
+
+        <!-- Answer Options -->
+        <fieldset class="flex flex-col gap-3" aria-label="Answer Options">
+          <legend class="sr-only">Choose the correct option</legend>
+
+          <label class="option-card flex items-start gap-3.5 p-4 rounded-md border border-outline-variant hover:border-primary hover:bg-surface-container-low cursor-pointer transition-colors duration-state-change">
+            <input type="radio" name="q4" value="A" class="mt-1 text-primary focus:ring-primary border-outline">
+            <span class="font-label text-label-lg text-on-surface-variant w-6 shrink-0">A.</span>
+            <span class="font-body text-body-md text-on-surface"><span class="font-mono text-mono-md">O(1)</span> amortized across all insertions</span>
+          </label>
+
+          <label class="option-card flex items-start gap-3.5 p-4 rounded-md border-2 border-primary bg-primary-container/25 cursor-pointer transition-colors duration-state-change">
+            <input type="radio" name="q4" value="B" checked class="mt-1 text-primary focus:ring-primary border-outline">
+            <span class="font-label text-label-lg text-primary w-6 shrink-0">B.</span>
+            <span class="font-body text-body-md text-on-surface font-medium"><span class="font-mono text-mono-md">O(log n)</span> for locating the position and rebalancing</span>
+          </label>
+
+          <label class="option-card flex items-start gap-3.5 p-4 rounded-md border border-outline-variant hover:border-primary hover:bg-surface-container-low cursor-pointer transition-colors duration-state-change">
+            <input type="radio" name="q4" value="C" class="mt-1 text-primary focus:ring-primary border-outline">
+            <span class="font-label text-label-lg text-on-surface-variant w-6 shrink-0">C.</span>
+            <span class="font-body text-body-md text-on-surface"><span class="font-mono text-mono-md">O(n)</span> when a double rotation occurs at the root</span>
+          </label>
+
+          <label class="option-card flex items-start gap-3.5 p-4 rounded-md border border-outline-variant hover:border-primary hover:bg-surface-container-low cursor-pointer transition-colors duration-state-change">
+            <input type="radio" name="q4" value="D" class="mt-1 text-primary focus:ring-primary border-outline">
+            <span class="font-label text-label-lg text-on-surface-variant w-6 shrink-0">D.</span>
+            <span class="font-body text-body-md text-on-surface"><span class="font-mono text-mono-md">O(n log n)</span> in a skewed insertion sequence</span>
+          </label>
+        </fieldset>
+
+        <!-- Question Action Controls -->
+        <div class="pt-4 border-t border-outline-variant flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-3">
+            <!-- COMPONENT: button-secondary -->
+            <button data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-surface-container-lowest text-on-surface border border-outline-variant font-label text-label-lg hover:bg-surface-container-low focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_back</span>
+              <span data-design-text-token="label-lg">Previous</span>
+            </button>
+
+            <button type="button" id="mark-review-btn" class="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded bg-warning-container text-on-warning-container font-label text-label-lg hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">bookmark</span>
+              <span data-design-text-token="label-lg">Mark for Review</span>
+            </button>
+
+            <!-- COMPONENT: button-tertiary -->
+            <button data-component-id="button-tertiary" data-component-type="button" data-component-variant="tertiary" type="button" id="clear-response-btn" class="inline-flex items-center justify-center gap-2 px-3 py-2.5 rounded text-on-surface-variant font-label text-label-lg hover:bg-surface-container-low hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors duration-state-change">
+              <span data-design-text-token="label-lg">Clear Response</span>
+            </button>
+          </div>
+
+          <!-- COMPONENT: button-primary -->
+          <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded bg-primary text-on-primary font-label text-label-lg hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 transition-colors duration-state-change">
+            <span data-design-text-token="label-lg">Save &amp; Next</span>
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_forward</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Question Navigation Panel (4 Columns) -->
+      <aside aria-label="Question Navigation" class="lg:col-span-4 bg-surface-container-lowest border border-outline-variant rounded-md p-6 flex flex-col gap-5">
+        <div class="flex items-center justify-between">
+          <h2 class="font-title text-title-md text-on-surface" data-design-text-token="title-md">Question Palette</h2>
+          <span class="font-label text-label-md text-on-surface-variant tabular-nums">12 / 30 Answered</span>
+        </div>
+
+        <!-- Legend -->
+        <div class="grid grid-cols-2 gap-2.5 text-label-sm">
+          <div class="flex items-center gap-2">
+            <span class="w-3.5 h-3.5 rounded-sm bg-success inline-block shrink-0" aria-hidden="true"></span>
+            <span class="text-on-surface-variant tabular-nums">Answered (12)</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="w-3.5 h-3.5 rounded-sm bg-error-container border border-error inline-block shrink-0" aria-hidden="true"></span>
+            <span class="text-on-surface-variant tabular-nums">Not Answered (3)</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="w-3.5 h-3.5 rounded-sm bg-warning-container border border-warning inline-block shrink-0" aria-hidden="true"></span>
+            <span class="text-on-surface-variant tabular-nums">Marked (2)</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="w-3.5 h-3.5 rounded-sm bg-surface-container-low border border-outline-variant inline-block shrink-0" aria-hidden="true"></span>
+            <span class="text-on-surface-variant tabular-nums">Not Visited (13)</span>
+          </div>
+        </div>
+
+        <!-- 30-Question Grid -->
+        <div class="grid grid-cols-6 gap-2" role="navigation" aria-label="Question Numbers">
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-success text-on-success">1</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-success text-on-success">2</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-warning-container text-on-warning-container border border-warning">3</button>
+          <button type="button" aria-current="true" class="h-10 rounded font-label text-label-md tabular-nums bg-primary text-on-primary ring-2 ring-primary ring-offset-2">4</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-error-container text-on-error-container border border-error">5</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-success text-on-success">6</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-success text-on-success">7</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-success text-on-success">8</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-error-container text-on-error-container border border-error">9</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-success text-on-success">10</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-success text-on-success">11</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-warning-container text-on-warning-container border border-warning">12</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-success text-on-success">13</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-success text-on-success">14</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-error-container text-on-error-container border border-error">15</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-success text-on-success">16</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-success text-on-success">17</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-surface-container-low text-on-surface-variant border border-outline-variant">18</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-surface-container-low text-on-surface-variant border border-outline-variant">19</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-surface-container-low text-on-surface-variant border border-outline-variant">20</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-surface-container-low text-on-surface-variant border border-outline-variant">21</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-surface-container-low text-on-surface-variant border border-outline-variant">22</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-surface-container-low text-on-surface-variant border border-outline-variant">23</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-surface-container-low text-on-surface-variant border border-outline-variant">24</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-surface-container-low text-on-surface-variant border border-outline-variant">25</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-surface-container-low text-on-surface-variant border border-outline-variant">26</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-surface-container-low text-on-surface-variant border border-outline-variant">27</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-surface-container-low text-on-surface-variant border border-outline-variant">28</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-surface-container-low text-on-surface-variant border border-outline-variant">29</button>
+          <button type="button" class="h-10 rounded font-label text-label-md tabular-nums bg-surface-container-low text-on-surface-variant border border-outline-variant">30</button>
+        </div>
+
+        <div class="pt-4 border-t border-outline-variant flex flex-col gap-3">
+          <div class="w-full bg-surface-container-low rounded-full h-2 overflow-hidden">
+            <div class="bg-primary h-full w-[40%]"></div>
+          </div>
+          <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">40% completed · Auto-submits when timer reaches 00:00:00</p>
+        </div>
+      </aside>
+    </main>
+
+    <!-- Examination Footer -->
+    <footer class="bg-surface-container-lowest border-t border-outline-variant py-4">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-4">
+        <p class="font-body text-body-sm text-on-surface-variant tabular-nums" data-design-text-token="body-sm">Progress: 12 answered · 2 marked for review · 16 remaining</p>
+        <button type="button" class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded bg-primary text-on-primary font-label text-label-lg hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">task_alt</span>
+          <span data-design-text-token="label-lg">Submit Examination</span>
+        </button>
+      </div>
+    </footer>
+
+  </div>
+
+
+</body></html>

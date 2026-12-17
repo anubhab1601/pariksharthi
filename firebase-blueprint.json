@@ -1,0 +1,236 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Publicly scoped academic role profile without PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["student", "teacher"] },
+        "institution": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "departmentOrCourse": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "semesterOrDesignation": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "rollOrEmployeeId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "onboardingCompleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "role",
+        "institution",
+        "departmentOrCourse",
+        "semesterOrDesignation",
+        "rollOrEmployeeId",
+        "onboardingCompleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Owner-only PII and notification preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "notifyExamPublished": { "type": "boolean" },
+        "notifyReminders": { "type": "boolean" },
+        "emailSummaryOnComplete": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Trusted administrator directory marker.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["admin"] },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "grantedAt"]
+    },
+    "Examination": {
+      "title": "Examination",
+      "description": "Examination metadata owned by a faculty member.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subjectCode": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "courseClass": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "durationMinutes": { "type": "number" },
+        "totalMarks": { "type": "number" },
+        "status": { "type": "string", "enum": ["Live", "Scheduled", "Draft", "Completed"] },
+        "resultsPublished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "subject",
+        "subjectCode",
+        "courseClass",
+        "durationMinutes",
+        "totalMarks",
+        "status",
+        "resultsPublished",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "QuestionItem": {
+      "title": "QuestionItem",
+      "description": "Question bank item authored by a faculty member.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["Single MCQ", "Multiple Select", "True / False", "Short Answer", "Descriptive"] },
+        "difficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "topic": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "marks": { "type": "number" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "options": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "type",
+        "difficulty",
+        "subject",
+        "topic",
+        "marks",
+        "text",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ExamSubmission": {
+      "title": "ExamSubmission",
+      "description": "Immutable student exam submission receipt and score record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptId": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "examTitle": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "subjectCode": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "answeredCount": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "score": { "type": "number" },
+        "totalMarks": { "type": "number" },
+        "status": { "type": "string", "enum": ["submitted"] },
+        "submittedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "studentUid",
+        "examId",
+        "receiptId",
+        "examTitle",
+        "subjectCode",
+        "answeredCount",
+        "totalQuestions",
+        "score",
+        "totalMarks",
+        "status",
+        "submittedAt"
+      ]
+    },
+    "Institution": {
+      "title": "Institution",
+      "description": "Affiliated institution directory managed by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "departments": { "type": "number" },
+        "courses": { "type": "number" },
+        "teachers": { "type": "number" },
+        "students": { "type": "number" },
+        "classes": { "type": "number" },
+        "status": { "type": "string", "enum": ["Active", "Suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "code",
+        "departments",
+        "courses",
+        "teachers",
+        "students",
+        "classes",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlatformSettingsDoc": {
+      "title": "PlatformSettingsDoc",
+      "description": "Global platform security and registration policy settings.",
+      "type": "object",
+      "properties": {
+        "requireInstitutionalDomain": { "type": "boolean" },
+        "enforceSessionTimeout": { "type": "boolean" },
+        "enableAiAssistantForFaculty": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "requireInstitutionalDomain",
+        "enforceSessionTimeout",
+        "enableAiAssistantForFaculty",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public academic role profile keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Owner-isolated PII and notification preferences."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Admin role membership lookup collection."
+    },
+    "/examinations/{examId}": {
+      "schema": { "$ref": "#/entities/Examination" },
+      "description": "Examinations created and published by faculty."
+    },
+    "/questions/{questionId}": {
+      "schema": { "$ref": "#/entities/QuestionItem" },
+      "description": "Faculty question bank items."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/ExamSubmission" },
+      "description": "Student exam submission records locked after creation."
+    },
+    "/institutions/{institutionId}": {
+      "schema": { "$ref": "#/entities/Institution" },
+      "description": "Affiliated institutions managed by administrators."
+    },
+    "/platformConfig/{configId}": {
+      "schema": { "$ref": "#/entities/PlatformSettingsDoc" },
+      "description": "Global platform policies managed by administrators."
+    }
+  }
+}

@@ -1,0 +1,490 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PARIKSHARTHI — Smarter Examinations. Fairer Assessments.</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="1a49cf57a40257f9===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#3730A3',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#E3DFFF',
+        'on-primary-container': '#1F00A4',
+        'secondary': '#0369A1',
+        'on-secondary': '#FFFFFF',
+        'secondary-container': '#E0F2FE',
+        'on-secondary-container': '#003351',
+        'background': '#F8F9FF',
+        'on-background': '#0B1C30',
+        'surface': '#F8F9FF',
+        'surface-dim': '#E5EEFF',
+        'surface-bright': '#FFFFFF',
+        'surface-container-lowest': '#FFFFFF',
+        'surface-container-low': '#EFF4FF',
+        'surface-container': '#E5EEFF',
+        'surface-container-high': '#DCE9FF',
+        'surface-container-highest': '#D3E4FE',
+        'on-surface': '#0B1C30',
+        'surface-variant': '#E4E0F3',
+        'on-surface-variant': '#464554',
+        'outline': '#737182',
+        'outline-variant': '#CBD5E1',
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#14532D',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#78350F',
+        'error': '#BA1A1A',
+        'on-error': '#FFFFFF',
+        'error-container': '#FFDAD6',
+        'on-error-container': '#93000A',
+        'inverse-surface': '#213145',
+        'inverse-on-surface': '#EAF1FF',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '64px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Manrope"', 'sans-serif'],
+        'headline': ['"Manrope"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['44px', { lineHeight: '52px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '32px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'headline-sm': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-sm': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'mono-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Manrope:wght@600;700&amp;family=Source+Code+Pro:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-surface-container-lowest text-on-surface font-body antialiased">
+  <div class="min-h-screen flex flex-col">
+
+    <!-- Top Navigation Bar -->
+    <header class="sticky top-0 z-30 bg-surface-container-lowest border-b border-outline-variant">
+      <div class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-6">
+        <a href="#top" class="flex items-center gap-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded">
+          <span class="w-9 h-9 rounded bg-primary text-on-primary inline-flex items-center justify-center">
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">school</span>
+          </span>
+          <span class="font-headline text-title-lg text-on-surface tracking-tight" data-design-text-token="title-lg">PARIKSHARTHI</span>
+        </a>
+
+        <nav aria-label="Primary" class="hidden md:flex items-center gap-8">
+          <a href="#features" class="font-label text-label-lg text-on-surface-variant hover:text-on-surface transition-colors duration-state-change">Features</a>
+          <a href="#how-it-works" class="font-label text-label-lg text-on-surface-variant hover:text-on-surface transition-colors duration-state-change">How It Works</a>
+          <a href="#integrity" class="font-label text-label-lg text-on-surface-variant hover:text-on-surface transition-colors duration-state-change">Integrity</a>
+          <a href="#about" class="font-label text-label-lg text-on-surface-variant hover:text-on-surface transition-colors duration-state-change">About</a>
+        </nav>
+
+        <div class="flex items-center gap-3">
+          <a href="#login" class="hidden sm:inline-flex items-center justify-center px-4 py-2 rounded font-label text-label-lg text-on-surface hover:bg-surface-container-low transition-colors duration-state-change">
+            <span data-design-text-token="label-lg">Login</span>
+          </a>
+          <!-- COMPONENT: button-primary -->
+          <a href="#get-started" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded bg-primary text-on-primary font-label text-label-lg hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 transition-colors duration-state-change ease-state-change">
+            <span data-design-text-token="label-lg">Get Started</span>
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main id="top" class="flex-1">
+      <!-- Hero Section -->
+      <section class="bg-surface border-b border-outline-variant">
+        <div class="max-w-7xl mx-auto px-6 py-16 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+          <div class="lg:col-span-6 flex flex-col gap-6">
+            <div class="inline-flex items-center gap-2 self-start px-3 py-1 rounded-full bg-primary-container text-on-primary-container">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">verified_user</span>
+              <span class="font-label text-label-md" data-design-text-token="label-md">Smarter Examinations. Fairer Assessments.</span>
+            </div>
+
+            <h1 class="font-display text-display-lg-mobile md:text-display-lg text-on-surface text-balance" data-design-text-token="display-lg">
+              Examinations Made Smarter. Assessments Made Fairer.
+            </h1>
+
+            <p class="font-body text-body-lg text-on-surface-variant max-w-prose text-pretty" data-design-text-token="body-lg">
+              PARIKSHARTHI is an integrity-first online examination platform built for colleges, universities, teachers, and students. Create AI-assisted papers, monitor live sessions calmly, and deliver distraction-free exams with reliable auto-save.
+            </p>
+
+            <div class="flex flex-wrap items-center gap-4 pt-2">
+              <!-- COMPONENT: button-primary -->
+              <a href="#get-started" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded bg-primary text-on-primary font-label text-label-lg hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 transition-colors duration-state-change ease-state-change">
+                <span data-design-text-token="label-lg">Get Started</span>
+                <span class="material-symbols-outlined text-[18px]" aria-hidden="true">arrow_forward</span>
+              </a>
+              <!-- COMPONENT: button-secondary -->
+              <a href="#features" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded bg-surface-container-lowest text-on-surface border border-outline-variant font-label text-label-lg hover:bg-surface-container-low focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 transition-colors duration-state-change ease-state-change">
+                <span data-design-text-token="label-lg">Explore Features</span>
+              </a>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-6 pt-2 text-on-surface-variant">
+              <div class="flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-success" aria-hidden="true">check_circle</span>
+                <span class="font-body text-body-sm" data-design-text-token="body-sm">Instant auto-save &amp; session recovery</span>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="material-symbols-outlined text-[18px] text-success" aria-hidden="true">check_circle</span>
+                <span class="font-body text-body-sm" data-design-text-token="body-sm">Transparent violation audit logs</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Realistic Product Dashboard Preview -->
+          <div class="lg:col-span-6">
+            <div class="bg-surface-container-lowest border border-outline-variant rounded-lg overflow-hidden">
+              <div class="bg-surface-container-low border-b border-outline-variant px-5 py-3.5 flex items-center justify-between gap-4">
+                <div class="flex items-center gap-2.5">
+                  <span class="w-2.5 h-2.5 rounded-full bg-success" aria-hidden="true"></span>
+                  <span class="font-title text-title-sm text-on-surface" data-design-text-token="title-sm">Live Monitoring · Data Structures &amp; Algorithms</span>
+                </div>
+                <span class="font-mono text-mono-md text-primary tabular-nums" data-design-text-token="mono-md">00:42:18 left</span>
+              </div>
+
+              <div class="p-5 flex flex-col gap-5">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div class="bg-surface border border-outline-variant rounded p-3.5">
+                    <p class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Attempting</p>
+                    <p class="font-headline text-headline-md text-on-surface tabular-nums mt-1" data-design-text-token="headline-md">114</p>
+                  </div>
+                  <div class="bg-surface border border-outline-variant rounded p-3.5">
+                    <p class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Submitted</p>
+                    <p class="font-headline text-headline-md text-success tabular-nums mt-1" data-design-text-token="headline-md">8</p>
+                  </div>
+                  <div class="bg-surface border border-outline-variant rounded p-3.5">
+                    <p class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">Flagged Events</p>
+                    <p class="font-headline text-headline-md text-warning tabular-nums mt-1" data-design-text-token="headline-md">2</p>
+                  </div>
+                </div>
+
+                <div class="border border-outline-variant rounded overflow-hidden">
+                  <table class="w-full text-left border-collapse">
+                    <thead class="bg-surface-container-low border-b border-outline-variant">
+                      <tr>
+                        <th class="px-3.5 py-2.5 font-label text-label-md text-on-surface-variant">Student</th>
+                        <th class="px-3.5 py-2.5 font-label text-label-md text-on-surface-variant">Progress</th>
+                        <th class="px-3.5 py-2.5 font-label text-label-md text-on-surface-variant">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-outline-variant">
+                      <tr>
+                        <td class="px-3.5 py-2.5">
+                          <p class="font-body text-body-md text-on-surface font-medium">Anubhab Roy</p>
+                          <p class="font-mono text-label-sm text-on-surface-variant tabular-nums">CS2024014</p>
+                        </td>
+                        <td class="px-3.5 py-2.5 font-body text-body-sm text-on-surface-variant tabular-nums">24 / 30 answered</td>
+                        <td class="px-3.5 py-2.5">
+                          <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-label text-label-sm">In Progress</span>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td class="px-3.5 py-2.5">
+                          <p class="font-body text-body-md text-on-surface font-medium">Meera Krishnan</p>
+                          <p class="font-mono text-label-sm text-on-surface-variant tabular-nums">CS2024029</p>
+                        </td>
+                        <td class="px-3.5 py-2.5 font-body text-body-sm text-on-surface-variant tabular-nums">30 / 30 answered</td>
+                        <td class="px-3.5 py-2.5">
+                          <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Submitted</span>
+                        </td>
+                      </tr>
+                      <tr>
+                        <td class="px-3.5 py-2.5">
+                          <p class="font-body text-body-md text-on-surface font-medium">Rohan Deshmukh</p>
+                          <p class="font-mono text-label-sm text-on-surface-variant tabular-nums">CS2024042</p>
+                        </td>
+                        <td class="px-3.5 py-2.5 font-body text-body-sm text-on-surface-variant tabular-nums">18 / 30 answered</td>
+                        <td class="px-3.5 py-2.5">
+                          <span class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-label-sm">Requires Attention</span>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Feature Highlights -->
+      <section id="features" class="py-16 lg:py-20 bg-surface-container-lowest">
+        <div class="max-w-7xl mx-auto px-6">
+          <div class="max-w-2xl mb-12">
+            <h2 class="font-headline text-headline-lg text-on-surface mb-3" data-design-text-token="headline-lg">Everything required to run reliable institutional exams</h2>
+            <p class="font-body text-body-lg text-on-surface-variant" data-design-text-token="body-lg">Designed around real university workflows—from reusable question banks to automated evaluation.</p>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <article class="bg-surface border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+              <span class="w-10 h-10 rounded bg-primary-container text-on-primary-container inline-flex items-center justify-center">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">edit_document</span>
+              </span>
+              <h3 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Structured Exam Builder</h3>
+              <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Configure timing, randomization, negative marking, and integrity rules in a clear 5-step flow.</p>
+            </article>
+
+            <article class="bg-surface border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+              <span class="w-10 h-10 rounded bg-primary-container text-on-primary-container inline-flex items-center justify-center">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">auto_awesome</span>
+              </span>
+              <h3 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">AI Question Assistant</h3>
+              <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Draft topic-aligned MCQs and short-answer questions in seconds, with mandatory faculty review.</p>
+            </article>
+
+            <article class="bg-surface border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+              <span class="w-10 h-10 rounded bg-primary-container text-on-primary-container inline-flex items-center justify-center">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">monitoring</span>
+              </span>
+              <h3 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Calm Live Monitoring</h3>
+              <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Track active attempts, submission progress, and integrity events without intrusive or noisy alerts.</p>
+            </article>
+
+            <article class="bg-surface border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+              <span class="w-10 h-10 rounded bg-secondary-container text-on-secondary-container inline-flex items-center justify-center">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">folder_copy</span>
+              </span>
+              <h3 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Reusable Question Bank</h3>
+              <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Organize questions by subject, topic, and difficulty, or import hundreds via CSV/Excel.</p>
+            </article>
+
+            <article class="bg-surface border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+              <span class="w-10 h-10 rounded bg-secondary-container text-on-secondary-container inline-flex items-center justify-center">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">cloud_done</span>
+              </span>
+              <h3 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Resilient Student Sessions</h3>
+              <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Every response auto-saves continuously, protecting students from brief network drops.</p>
+            </article>
+
+            <article class="bg-surface border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+              <span class="w-10 h-10 rounded bg-secondary-container text-on-secondary-container inline-flex items-center justify-center">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">bar_chart</span>
+              </span>
+              <h3 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Results &amp; Item Analytics</h3>
+              <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Auto-grade objective papers, review descriptive answers, and export CSV reports in one click.</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- Teacher & Student Benefits -->
+      <section class="py-16 bg-surface border-y border-outline-variant">
+        <div class="max-w-7xl mx-auto px-6 grid grid-cols-1 lg:grid-cols-2 gap-8">
+          <div class="bg-surface-container-lowest border border-outline-variant rounded-md p-8 flex flex-col gap-5">
+            <div class="flex items-center gap-3">
+              <span class="w-10 h-10 rounded bg-primary-container text-on-primary-container inline-flex items-center justify-center">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">person_apron</span>
+              </span>
+              <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Built for Teachers &amp; Faculty</h2>
+            </div>
+            <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Cut examination setup and grading hours while keeping complete control over academic rigor.</p>
+            <ul class="flex flex-col gap-3 text-body-md text-on-surface">
+              <li class="flex items-start gap-2.5"><span class="material-symbols-outlined text-[18px] text-primary mt-0.5" aria-hidden="true">check</span><span>Randomize question order and answer choices per student</span></li>
+              <li class="flex items-start gap-2.5"><span class="material-symbols-outlined text-[18px] text-primary mt-0.5" aria-hidden="true">check</span><span>Share direct examination links and printable QR codes</span></li>
+              <li class="flex items-start gap-2.5"><span class="material-symbols-outlined text-[18px] text-primary mt-0.5" aria-hidden="true">check</span><span>Control when results and answer explanations become visible</span></li>
+            </ul>
+          </div>
+
+          <div class="bg-surface-container-lowest border border-outline-variant rounded-md p-8 flex flex-col gap-5">
+            <div class="flex items-center gap-3">
+              <span class="w-10 h-10 rounded bg-secondary-container text-on-secondary-container inline-flex items-center justify-center">
+                <span class="material-symbols-outlined text-[20px]" aria-hidden="true">backpack</span>
+              </span>
+              <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Calm &amp; Clear for Students</h2>
+            </div>
+            <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">A distraction-free examination canvas that works smoothly on laptops, tablets, and phones.</p>
+            <ul class="flex flex-col gap-3 text-body-md text-on-surface">
+              <li class="flex items-start gap-2.5"><span class="material-symbols-outlined text-[18px] text-secondary mt-0.5" aria-hidden="true">check</span><span>Readable instructions and explicit acknowledgement before start</span></li>
+              <li class="flex items-start gap-2.5"><span class="material-symbols-outlined text-[18px] text-secondary mt-0.5" aria-hidden="true">check</span><span>One-click Mark for Review and visual question palette</span></li>
+              <li class="flex items-start gap-2.5"><span class="material-symbols-outlined text-[18px] text-secondary mt-0.5" aria-hidden="true">check</span><span>Instant submission receipt ID and timestamped confirmation</span></li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- How It Works -->
+      <section id="how-it-works" class="py-16 lg:py-20 bg-surface-container-lowest">
+        <div class="max-w-7xl mx-auto px-6">
+          <div class="max-w-2xl mb-12">
+            <h2 class="font-headline text-headline-lg text-on-surface mb-3" data-design-text-token="headline-lg">How PARIKSHARTHI works</h2>
+            <p class="font-body text-body-lg text-on-surface-variant" data-design-text-token="body-lg">Three straightforward stages from paper preparation to published results.</p>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <div class="border border-outline-variant rounded-md p-6 bg-surface flex flex-col gap-3">
+              <span class="font-mono text-mono-md text-primary" data-design-text-token="mono-md">Step 1</span>
+              <h3 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Prepare &amp; Schedule</h3>
+              <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Build your exam from your question bank, CSV import, or AI Assistant, then set timing and integrity rules.</p>
+            </div>
+            <div class="border border-outline-variant rounded-md p-6 bg-surface flex flex-col gap-3">
+              <span class="font-mono text-mono-md text-primary" data-design-text-token="mono-md">Step 2</span>
+              <h3 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Conduct &amp; Monitor</h3>
+              <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Students join with verified credentials while faculty view live progress, sync status, and flagged events.</p>
+            </div>
+            <div class="border border-outline-variant rounded-md p-6 bg-surface flex flex-col gap-3">
+              <span class="font-mono text-mono-md text-primary" data-design-text-token="mono-md">Step 3</span>
+              <h3 class="font-title text-title-lg text-on-surface" data-design-text-token="title-lg">Evaluate &amp; Publish</h3>
+              <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Objective answers grade automatically. Review descriptive responses, add feedback, and publish results.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Integrity & AI Preparation -->
+      <section id="integrity" class="py-16 bg-surface border-y border-outline-variant">
+        <div class="max-w-7xl mx-auto px-6 grid grid-cols-1 lg:grid-cols-2 gap-8">
+          <div class="bg-surface-container-lowest border border-outline-variant rounded-md p-8 flex flex-col gap-4">
+            <span class="inline-flex items-center gap-1.5 self-start px-2.5 py-1 rounded-full bg-success-container text-on-success-container font-label text-label-sm">Integrity-First</span>
+            <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Transparent rules, fair violation tracking</h2>
+            <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Students see every rule before the timer starts. Tab switches, focus loss, and connection events are logged with timestamps so faculty can make fair, evidence-based decisions.</p>
+          </div>
+
+          <div class="bg-surface-container-lowest border border-outline-variant rounded-md p-8 flex flex-col gap-4">
+            <span class="inline-flex items-center gap-1.5 self-start px-2.5 py-1 rounded-full bg-primary-container text-on-primary-container font-label text-label-sm">AI-Assisted Prep</span>
+            <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Human-reviewed AI question generation</h2>
+            <p class="font-body text-body-md text-on-surface-variant" data-design-text-token="body-md">Generate balanced question sets by subject, difficulty, and Bloom level. Every generated question and answer key is editable and requires explicit teacher approval before entering an exam.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Testimonials & FAQ -->
+      <section id="about" class="py-16 lg:py-20 bg-surface-container-lowest">
+        <div class="max-w-7xl mx-auto px-6 grid grid-cols-1 lg:grid-cols-12 gap-12">
+          <div class="lg:col-span-5 flex flex-col gap-6">
+            <div>
+              <h2 class="font-headline text-headline-md text-on-surface mb-2" data-design-text-token="headline-md">Trusted by academic teams</h2>
+              <p class="font-body text-body-sm text-on-surface-variant" data-design-text-token="body-sm">Illustrative institutional feedback</p>
+            </div>
+
+            <blockquote class="bg-surface border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+              <p class="font-body text-body-md text-on-surface" data-design-text-token="body-md">&#34;Setting up our Data Structures mid-semester paper for 180 students took twenty minutes instead of an entire afternoon.&#34;</p>
+              <footer class="font-label text-label-md text-on-surface-variant">Dr. Kavita Nair · Dept. of Computer Science</footer>
+            </blockquote>
+
+            <blockquote class="bg-surface border border-outline-variant rounded-md p-6 flex flex-col gap-3">
+              <p class="font-body text-body-md text-on-surface" data-design-text-token="body-md">&#34;The exam screen stays calm and focused. Even when hostel Wi-Fi flickered, my answers were already saved.&#34;</p>
+              <footer class="font-label text-label-md text-on-surface-variant">Arjun Mehta · B.Tech Semester V Student</footer>
+            </blockquote>
+          </div>
+
+          <div class="lg:col-span-7 flex flex-col gap-4">
+            <h2 class="font-headline text-headline-md text-on-surface mb-2" data-design-text-token="headline-md">Frequently asked questions</h2>
+
+            <details class="bg-surface border border-outline-variant rounded-md p-5" open>
+              <summary class="font-title text-title-md text-on-surface cursor-pointer flex items-center justify-between gap-4">
+                <span>What happens if a student loses internet connection mid-exam?</span>
+                <span class="material-symbols-outlined text-[20px] text-on-surface-variant" aria-hidden="true">expand_more</span>
+              </summary>
+              <p class="font-body text-body-md text-on-surface-variant mt-3">All selected responses are saved continuously. When the student reconnects, they resume from their exact question with full answer history preserved.</p>
+            </details>
+
+            <details class="bg-surface border border-outline-variant rounded-md p-5">
+              <summary class="font-title text-title-md text-on-surface cursor-pointer flex items-center justify-between gap-4">
+                <span>Are AI-generated questions published automatically?</span>
+                <span class="material-symbols-outlined text-[20px] text-on-surface-variant" aria-hidden="true">expand_more</span>
+              </summary>
+              <p class="font-body text-body-md text-on-surface-variant mt-3">No. Teachers must review, edit if needed, and explicitly accept each AI-generated question and answer key before adding it to a question bank or examination.</p>
+            </details>
+
+            <details class="bg-surface border border-outline-variant rounded-md p-5">
+              <summary class="font-title text-title-md text-on-surface cursor-pointer flex items-center justify-between gap-4">
+                <span>Can we import existing MCQ banks from Excel or CSV?</span>
+                <span class="material-symbols-outlined text-[20px] text-on-surface-variant" aria-hidden="true">expand_more</span>
+              </summary>
+              <p class="font-body text-body-md text-on-surface-variant mt-3">Yes. PARIKSHARTHI includes a bulk import workflow with sample templates, column mapping, and row-level validation before saving.</p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="bg-surface border-t border-outline-variant py-12">
+      <div class="max-w-7xl mx-auto px-6 grid grid-cols-1 md:grid-cols-4 gap-8">
+        <div class="md:col-span-2 flex flex-col gap-3">
+          <div class="flex items-center gap-2">
+            <span class="w-8 h-8 rounded bg-primary text-on-primary inline-flex items-center justify-center">
+              <span class="material-symbols-outlined text-[18px]" aria-hidden="true">school</span>
+            </span>
+            <span class="font-headline text-title-md text-on-surface">PARIKSHARTHI</span>
+          </div>
+          <p class="font-body text-body-sm text-on-surface-variant max-w-sm">Smarter Examinations. Fairer Assessments. Built for colleges, universities, and modern academic teams.</p>
+        </div>
+
+        <div class="flex flex-col gap-2.5">
+          <h3 class="font-title text-title-sm text-on-surface">Platform</h3>
+          <a href="#features" class="font-body text-body-sm text-on-surface-variant hover:text-on-surface">Features</a>
+          <a href="#how-it-works" class="font-body text-body-sm text-on-surface-variant hover:text-on-surface">How It Works</a>
+          <a href="#integrity" class="font-body text-body-sm text-on-surface-variant hover:text-on-surface">Examination Integrity</a>
+        </div>
+
+        <div class="flex flex-col gap-2.5">
+          <h3 class="font-title text-title-sm text-on-surface">Institution &amp; Legal</h3>
+          <a href="#about" class="font-body text-body-sm text-on-surface-variant hover:text-on-surface">About &amp; Contact</a>
+          <a href="#privacy" class="font-body text-body-sm text-on-surface-variant hover:text-on-surface">Privacy Policy</a>
+          <a href="#terms" class="font-body text-body-sm text-on-surface-variant hover:text-on-surface">Terms of Service</a>
+        </div>
+      </div>
+    </footer>
+
+  </div>
+
+
+</body></html>

@@ -1,0 +1,77 @@
+import { NextRequest, NextResponse } from 'next/server';
+import {
+  getTeacherStudentResultDetail,
+  updateTeacherStudentResultEvaluation,
+} from '@/lib/exam-backend';
+import { verifyCookieCsrf } from '@/lib/auth-cookie';
+
+export async function GET(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { id } = await context.params;
+    const examId = req.nextUrl.searchParams.get('examId')?.trim() || undefined;
+    const sessionId = req.nextUrl.searchParams.get('sessionId')?.trim() || undefined;
+
+    const detail = getTeacherStudentResultDetail({
+      idOrStudentId: decodeURIComponent(id),
+      examId,
+      sessionId,
+    });
+
+    if (!detail.found) {
+      return NextResponse.json(
+        { error: 'Student result record not found.' },
+        { status: 404 }
+      );
+    }
+
+    return NextResponse.json(detail);
+  } catch {
+    return NextResponse.json(
+      { error: 'Unable to load student result record.' },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  if (!verifyCookieCsrf(req)) {
+    return NextResponse.json({ error: 'Invalid request origin.' }, { status: 403 });
+  }
+  try {
+    const { id } = await context.params;
+    const body = (await req.json()) as {
+      examId?: string;
+      sessionId?: string;
+      teacherFeedback?: string;
+      updatedMarks?: Record<string, number>;
+    };
+
+    const updated = updateTeacherStudentResultEvaluation({
+      idOrStudentId: decodeURIComponent(id),
+      examId: body.examId,
+      sessionId: body.sessionId,
+      teacherFeedback: body.teacherFeedback ?? '',
+      updatedMarks: body.updatedMarks,
+    });
+
+    if (!updated.ok || !updated.result) {
+      return NextResponse.json(
+        { error: updated.error ?? 'Unable to save evaluation.' },
+        { status: 404 }
+      );
+    }
+
+    return NextResponse.json({ result: updated.result });
+  } catch {
+    return NextResponse.json(
+      { error: 'Invalid evaluation update payload.' },
+      { status: 400 }
+    );
+  }
+}

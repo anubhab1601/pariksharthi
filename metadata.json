@@ -1,0 +1,6 @@
+{
+  "name": "PARIKSHARTHI",
+  "description": "Smarter Examinations. Fairer Assessments. An integrity-first online examination platform for colleges, universities, teachers, and students.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

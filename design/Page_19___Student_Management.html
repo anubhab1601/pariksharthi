@@ -1,0 +1,222 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Student Management — PARIKSHARTHI</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config" data-stitch-original-src="1a49cf57a40257f9===../../tailwind.config.js">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#3730A3',
+        'on-primary': '#FFFFFF',
+        'primary-container': '#E3DFFF',
+        'on-primary-container': '#1F00A4',
+        'secondary': '#0369A1',
+        'on-secondary': '#FFFFFF',
+        'secondary-container': '#E0F2FE',
+        'on-secondary-container': '#003351',
+        'background': '#F8F9FF',
+        'on-background': '#0B1C30',
+        'surface': '#F8F9FF',
+        'surface-dim': '#E5EEFF',
+        'surface-bright': '#FFFFFF',
+        'surface-container-lowest': '#FFFFFF',
+        'surface-container-low': '#EFF4FF',
+        'surface-container': '#E5EEFF',
+        'surface-container-high': '#DCE9FF',
+        'surface-container-highest': '#D3E4FE',
+        'on-surface': '#0B1C30',
+        'surface-variant': '#E4E0F3',
+        'on-surface-variant': '#464554',
+        'outline': '#737182',
+        'outline-variant': '#CBD5E1',
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#DCFCE7',
+        'on-success-container': '#14532D',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#78350F',
+        'error': '#BA1A1A',
+        'on-error': '#FFFFFF',
+        'error-container': '#FFDAD6',
+        'on-error-container': '#93000A',
+        'inverse-surface': '#213145',
+        'inverse-on-surface': '#EAF1FF',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '64px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Manrope"', 'sans-serif'],
+        'headline': ['"Manrope"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['44px', { lineHeight: '52px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['32px', { lineHeight: '40px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['24px', { lineHeight: '32px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'headline-sm': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-sm': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'mono-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Manrope:wght@600;700&amp;family=Source+Code+Pro:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <div class="min-h-screen flex flex-col lg:flex-row">
+    <!-- Mobile Top Bar -->
+    <header class="lg:hidden bg-surface-container-lowest border-b border-outline-variant px-4 h-16 flex items-center justify-between sticky top-0 z-30">
+      <div class="flex items-center gap-2.5">
+        <button type="button" aria-label="Open navigation menu" class="w-10 h-10 rounded border border-outline-variant inline-flex items-center justify-center text-on-surface"><span class="material-symbols-outlined text-[20px]">menu</span></button>
+        <span class="font-headline text-title-md text-on-surface">PARIKSHARTHI</span>
+      </div>
+      <span class="font-label text-label-md text-on-surface-variant">Prof. R. Kulkarni</span>
+    </header>
+
+    <!-- Teacher Portal Sidebar Shell -->
+    <aside class="hidden lg:flex lg:flex-col w-64 shrink-0 bg-surface-container-lowest border-r border-outline-variant min-h-screen justify-between p-4">
+      <div class="flex flex-col gap-6">
+        <div class="flex items-center gap-2.5 px-2 pt-2">
+          <span class="w-9 h-9 rounded bg-primary text-on-primary inline-flex items-center justify-center"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">school</span></span>
+          <div><p class="font-headline text-title-md text-on-surface leading-tight">PARIKSHARTHI</p><p class="font-label text-label-sm text-on-surface-variant">Teacher Portal</p></div>
+        </div>
+        <nav aria-label="Teacher Navigation" class="flex flex-col gap-1">
+          <a href="#overview" class="flex items-center gap-3 px-3 py-2.5 rounded text-on-surface-variant hover:bg-surface-container-low font-label text-label-lg"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">dashboard</span><span>Overview</span></a>
+          <a href="#my-examinations" class="flex items-center gap-3 px-3 py-2.5 rounded text-on-surface-variant hover:bg-surface-container-low font-label text-label-lg"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">assignment</span><span>My Examinations</span></a>
+          <a href="#create-examination" class="flex items-center gap-3 px-3 py-2.5 rounded text-on-surface-variant hover:bg-surface-container-low font-label text-label-lg"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">add_box</span><span>Create Examination</span></a>
+          <a href="#question-bank" class="flex items-center gap-3 px-3 py-2.5 rounded text-on-surface-variant hover:bg-surface-container-low font-label text-label-lg"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">quiz</span><span>Question Bank</span></a>
+          <a href="#ai-assistant" class="flex items-center gap-3 px-3 py-2.5 rounded text-on-surface-variant hover:bg-surface-container-low font-label text-label-lg"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">auto_awesome</span><span>AI Question Assistant</span></a>
+          <a href="#live-monitoring" class="flex items-center gap-3 px-3 py-2.5 rounded text-on-surface-variant hover:bg-surface-container-low font-label text-label-lg justify-between"><span class="flex items-center gap-3"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">monitoring</span><span>Live Monitoring</span></span><span class="w-2 h-2 rounded-full bg-success"></span></a>
+          <a href="#results-reports" class="flex items-center gap-3 px-3 py-2.5 rounded text-on-surface-variant hover:bg-surface-container-low font-label text-label-lg"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">bar_chart</span><span>Results &amp; Reports</span></a>
+          <a href="#students" aria-current="page" class="flex items-center gap-3 px-3 py-2.5 rounded bg-primary-container text-on-primary-container font-label text-label-lg"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">groups</span><span>Students</span></a>
+          <a href="#settings" class="flex items-center gap-3 px-3 py-2.5 rounded text-on-surface-variant hover:bg-surface-container-low font-label text-label-lg"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">settings</span><span>Settings</span></a>
+        </nav>
+      </div>
+      <div class="border-t border-outline-variant pt-4 px-2 flex items-center gap-3">
+        <div class="w-9 h-9 rounded-full bg-secondary-container text-on-secondary-container font-title text-title-sm flex items-center justify-center shrink-0">RK</div>
+        <div class="min-w-0"><p class="font-title text-title-sm text-on-surface truncate">Prof. R. Kulkarni</p><p class="font-body text-body-sm text-on-surface-variant truncate">Dept. of Computer Science</p></div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto flex flex-col gap-6">
+      <header class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 class="font-headline text-headline-lg text-on-surface">Students</h1>
+          <p class="font-body text-body-md text-on-surface-variant mt-1">486 enrolled students across 6 classes.</p>
+        </div>
+        <button type="button" class="inline-flex items-center gap-2 px-4 py-2.5 rounded bg-surface-container-lowest border border-outline-variant font-label text-label-lg text-on-surface hover:bg-surface-container-low self-start sm:self-auto">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>
+          <span>Export List</span>
+        </button>
+      </header>
+
+      <section class="bg-surface-container-lowest border border-outline-variant rounded-md p-4 grid grid-cols-1 md:grid-cols-12 gap-3">
+        <div class="md:col-span-7 relative flex items-center">
+          <span aria-hidden="true" class="material-symbols-outlined text-[18px] text-on-surface-variant absolute left-3.5 pointer-events-none">search</span>
+          <input type="search" placeholder="Search by student name or roll number..." class="w-full pl-10 pr-3.5 py-2 rounded border border-outline-variant bg-surface-container-lowest text-body-md text-on-surface">
+        </div>
+        <div class="md:col-span-5">
+          <select aria-label="Class Filter" class="w-full px-3.5 py-2 rounded border border-outline-variant bg-surface-container-lowest text-body-md text-on-surface">
+            <option>All Classes (486)</option>
+            <option>B.Tech CS — Semester V (124)</option>
+            <option>B.Tech CS — Semester VII (115)</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="bg-surface-container-lowest border border-outline-variant rounded-md overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse">
+            <thead class="bg-surface-container-low border-b border-outline-variant">
+              <tr>
+                <th class="px-5 py-3.5 font-label text-label-md text-on-surface-variant">Student Name</th>
+                <th class="px-4 py-3.5 font-label text-label-md text-on-surface-variant">Roll Number</th>
+                <th class="px-4 py-3.5 font-label text-label-md text-on-surface-variant">Class</th>
+                <th class="px-4 py-3.5 font-label text-label-md text-on-surface-variant text-right">Exams Taken</th>
+                <th class="px-4 py-3.5 font-label text-label-md text-on-surface-variant text-right">Avg Score</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-outline-variant">
+              <tr>
+                <td class="px-5 py-4 font-body text-body-md text-on-surface font-medium">Anubhab Roy</td>
+                <td class="px-4 py-4 font-mono text-body-sm text-on-surface-variant tabular-nums">CS2024014</td>
+                <td class="px-4 py-4 font-body text-body-sm text-on-surface-variant">B.Tech CS · Sem V</td>
+                <td class="px-4 py-4 font-body text-body-md text-on-surface text-right tabular-nums">6</td>
+                <td class="px-4 py-4 font-body text-body-md text-success text-right tabular-nums font-medium">86.4%</td>
+              </tr>
+              <tr>
+                <td class="px-5 py-4 font-body text-body-md text-on-surface font-medium">Meera Krishnan</td>
+                <td class="px-4 py-4 font-mono text-body-sm text-on-surface-variant tabular-nums">CS2024029</td>
+                <td class="px-4 py-4 font-body text-body-sm text-on-surface-variant">B.Tech CS · Sem V</td>
+                <td class="px-4 py-4 font-body text-body-md text-on-surface text-right tabular-nums">6</td>
+                <td class="px-4 py-4 font-body text-body-md text-success text-right tabular-nums font-medium">94.2%</td>
+              </tr>
+              <tr>
+                <td class="px-5 py-4 font-body text-body-md text-on-surface font-medium">Rohan Deshmukh</td>
+                <td class="px-4 py-4 font-mono text-body-sm text-on-surface-variant tabular-nums">CS2024042</td>
+                <td class="px-4 py-4 font-body text-body-sm text-on-surface-variant">B.Tech CS · Sem V</td>
+                <td class="px-4 py-4 font-body text-body-md text-on-surface text-right tabular-nums">5</td>
+                <td class="px-4 py-4 font-body text-body-md text-on-surface text-right tabular-nums">71.0%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+
+</body></html>
