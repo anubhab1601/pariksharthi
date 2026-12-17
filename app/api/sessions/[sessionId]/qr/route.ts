@@ -1,13 +1,40 @@
 import { NextRequest, NextResponse } from 'next/server';
 import QRCode from 'qrcode';
-import { issueDynamicQRToken } from '@/lib/exam-backend';
+import { getClassroomSessionDetails, issueDynamicQRToken } from '@/lib/exam-backend';
+import { verifySessionToken } from '@/lib/auth-backend';
+import { extractAuthTokenFromRequest } from '@/lib/auth-cookie';
 
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ sessionId: string }> }
 ) {
   try {
+    const token = extractAuthTokenFromRequest(req);
+    const actor = verifySessionToken(token);
+    if (!actor) {
+      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+    }
+    if (actor.role !== 'teacher' && actor.role !== 'admin') {
+      return NextResponse.json(
+        { error: 'Faculty or administrator access required.' },
+        { status: 403 }
+      );
+    }
+
     const { sessionId } = await context.params;
+    const details = getClassroomSessionDetails(sessionId);
+    if (
+      details &&
+      actor.role === 'teacher' &&
+      details.session.teacherEmail &&
+      details.session.teacherEmail.toLowerCase() !== actor.email.toLowerCase()
+    ) {
+      return NextResponse.json(
+        { error: 'You do not have permission to generate QR codes for this session.' },
+        { status: 403 }
+      );
+    }
+
     const issued = issueDynamicQRToken(sessionId);
     if (issued.error || !issued.token) {
       return NextResponse.json(

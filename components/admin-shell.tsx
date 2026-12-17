@@ -11,9 +11,9 @@ import {
   Menu,
   X,
   LogOut,
-  Lock,
 } from 'lucide-react';
 import { useFirebase } from '@/components/firebase-provider';
+import { RolePortalGuard } from '@/components/role-guard';
 
 interface AdminNavItem {
   label: string;
@@ -26,35 +26,6 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const { authUser, signOutUser } = useFirebase();
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const isAdminSession = authUser?.role === 'admin';
-
-  if (!isAdminSession) {
-    return (
-      <div className="min-h-screen bg-surface text-on-surface flex items-center justify-center p-6">
-        <div className="max-w-md w-full bg-surface-container-lowest border border-outline-variant rounded-lg p-8 text-center flex flex-col items-center gap-4">
-          <span className="w-11 h-11 rounded bg-primary-container text-on-primary-container inline-flex items-center justify-center">
-            <Lock className="w-5 h-5" aria-hidden="true" />
-          </span>
-          <div>
-            <h1 className="font-headline text-xl font-semibold text-on-surface">
-              Administrator Access Required
-            </h1>
-            <p className="font-body text-sm text-on-surface-variant mt-1">
-              Sign in with the designated Administrator credentials to access the Admin Portal and
-              manage faculty accounts.
-            </p>
-          </div>
-          <Link
-            href="/login"
-            className="w-full py-2.5 px-4 rounded bg-primary text-on-primary font-label text-sm font-medium hover:opacity-95"
-          >
-            Go to Login
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
   const navItems: AdminNavItem[] = [
     { label: 'Overview', href: '/admin', icon: LayoutDashboard },
     { label: 'Faculty & Students', href: '/admin/users', icon: UserCog },
@@ -66,7 +37,9 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     return pathname.startsWith(href);
   };
 
-  const adminInitials = (authUser.name || 'SA')
+  const adminName = authUser?.name || 'System Administrator';
+  const adminEmail = authUser?.email || '';
+  const adminInitials = adminName
     .split(/\s+/)
     .map((p) => p[0])
     .join('')
@@ -141,9 +114,9 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           </div>
           <div className="min-w-0">
             <p className="font-title text-sm font-semibold text-on-surface truncate">
-              {authUser.name}
+              {adminName}
             </p>
-            <p className="font-body text-xs text-on-surface-variant truncate">{authUser.email}</p>
+            <p className="font-body text-xs text-on-surface-variant truncate">{adminEmail}</p>
           </div>
         </div>
       </div>
@@ -151,46 +124,48 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-surface text-on-surface">
-      {/* Mobile Top Bar */}
-      <header className="lg:hidden bg-surface-container-lowest border-b border-outline-variant px-4 h-16 flex items-center justify-between sticky top-0 z-30">
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => setMobileOpen(true)}
-            aria-label="Open navigation menu"
-            className="w-10 h-10 rounded border border-outline-variant inline-flex items-center justify-center text-on-surface"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
-          <Link href="/" className="font-headline text-base font-bold text-on-surface">
-            PARIKSHARTHI
-          </Link>
-        </div>
-        <span className="font-label text-xs text-on-surface-variant">Admin</span>
-      </header>
+    <RolePortalGuard requiredRole="admin" portalName="Admin Portal">
+      <div className="min-h-screen flex flex-col lg:flex-row bg-surface text-on-surface">
+        {/* Mobile Top Bar */}
+        <header className="lg:hidden bg-surface-container-lowest border-b border-outline-variant px-4 h-16 flex items-center justify-between sticky top-0 z-30">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open navigation menu"
+              className="w-10 h-10 rounded border border-outline-variant inline-flex items-center justify-center text-on-surface"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <Link href="/" className="font-headline text-base font-bold text-on-surface">
+              PARIKSHARTHI
+            </Link>
+          </div>
+          <span className="font-label text-xs text-on-surface-variant">Admin</span>
+        </header>
 
-      {/* Mobile Drawer Overlay */}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div
-            className="fixed inset-0 bg-on-surface/30"
-            onClick={() => setMobileOpen(false)}
-            aria-hidden="true"
-          />
-          <aside className="relative z-10 w-72 max-w-[85vw] bg-surface-container-lowest border-r border-outline-variant h-full p-4 overflow-y-auto">
-            {renderSidebar()}
-          </aside>
-        </div>
-      )}
+        {/* Mobile Drawer Overlay */}
+        {mobileOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <div
+              className="fixed inset-0 bg-on-surface/30"
+              onClick={() => setMobileOpen(false)}
+              aria-hidden="true"
+            />
+            <aside className="relative z-10 w-72 max-w-[85vw] bg-surface-container-lowest border-r border-outline-variant h-full p-4 overflow-y-auto">
+              {renderSidebar()}
+            </aside>
+          </div>
+        )}
 
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-surface-container-lowest border-r border-outline-variant min-h-screen sticky top-0 h-screen p-4 overflow-y-auto">
-        {renderSidebar()}
-      </aside>
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-surface-container-lowest border-r border-outline-variant min-h-screen sticky top-0 h-screen p-4 overflow-y-auto">
+          {renderSidebar()}
+        </aside>
 
-      {/* Main Workspace */}
-      <div className="flex-1 min-w-0 flex flex-col">{children}</div>
-    </div>
+        {/* Main Workspace */}
+        <div className="flex-1 min-w-0 flex flex-col">{children}</div>
+      </div>
+    </RolePortalGuard>
   );
 }

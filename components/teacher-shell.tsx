@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { usePariksharthi } from '@/lib/pariksharthi-store';
 import { useFirebase } from '@/components/firebase-provider';
+import { RolePortalGuard } from '@/components/role-guard';
 import { PublicClassroomSession } from '@/lib/types';
 import { safeFetchJson } from '@/lib/safe-fetch';
 
@@ -32,17 +33,18 @@ interface NavItem {
 export function TeacherShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { teacherProfile, examinations, updateExamination } = usePariksharthi();
-  const { signOutUser, authToken, authReady } = useFirebase();
+  const { signOutUser, authUser, authToken, authReady } = useFirebase();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [serverActiveLiveCount, setServerActiveLiveCount] = useState<number | null>(null);
   const examinationsRef = useRef(examinations);
+  const isTeacher = authUser?.role === 'teacher';
 
   useEffect(() => {
     examinationsRef.current = examinations;
   }, [examinations]);
 
   const syncActiveSessions = useCallback(async () => {
-    if (!authReady) return;
+    if (!authReady || !isTeacher) return;
     const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
     const res = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>('/api/sessions', {
       cache: 'no-store',
@@ -73,10 +75,10 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
         }
       }
     }
-  }, [authReady, authToken, updateExamination]);
+  }, [authReady, isTeacher, authToken, updateExamination]);
 
   useEffect(() => {
-    if (!authReady) return;
+    if (!authReady || !isTeacher) return;
     const initial = window.setTimeout(() => {
       void syncActiveSessions();
     }, 0);
@@ -93,7 +95,7 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
       window.removeEventListener('pariksharthi:sessions-changed', onSessionsChanged);
       window.clearInterval(timer);
     };
-  }, [authReady, pathname, syncActiveSessions]);
+  }, [authReady, isTeacher, pathname, syncActiveSessions]);
 
   const liveCount =
     serverActiveLiveCount !== null
@@ -247,48 +249,50 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-surface text-on-surface">
-      {/* Mobile Top Bar */}
-      <header className="lg:hidden bg-surface-container-lowest border-b border-outline-variant px-4 h-14 flex items-center justify-between sticky top-0 z-30">
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => setMobileOpen(true)}
-            aria-label="Open navigation menu"
-            className="w-10 h-10 rounded border border-outline-variant inline-flex items-center justify-center text-on-surface"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
-          <Link href="/" className="font-headline text-base font-bold text-on-surface">
-            PARIKSHARTHI
-          </Link>
-        </div>
-        <span className="font-label text-xs text-on-surface-variant truncate max-w-[140px]">
-          {teacherProfile.shortName}
-        </span>
-      </header>
+    <RolePortalGuard requiredRole="teacher" portalName="Faculty Portal">
+      <div className="min-h-screen flex flex-col lg:flex-row bg-surface text-on-surface">
+        {/* Mobile Top Bar */}
+        <header className="lg:hidden bg-surface-container-lowest border-b border-outline-variant px-4 h-14 flex items-center justify-between sticky top-0 z-30">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open navigation menu"
+              className="w-10 h-10 rounded border border-outline-variant inline-flex items-center justify-center text-on-surface"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <Link href="/" className="font-headline text-base font-bold text-on-surface">
+              PARIKSHARTHI
+            </Link>
+          </div>
+          <span className="font-label text-xs text-on-surface-variant truncate max-w-[140px]">
+            {teacherProfile.shortName}
+          </span>
+        </header>
 
-      {/* Mobile Drawer Overlay */}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div
-            className="fixed inset-0 bg-on-surface/30"
-            onClick={() => setMobileOpen(false)}
-            aria-hidden="true"
-          />
-          <aside className="relative z-10 w-72 max-w-[85vw] bg-surface-container-lowest border-r border-outline-variant h-full p-4 overflow-y-auto">
-            {renderSidebarContent()}
-          </aside>
-        </div>
-      )}
+        {/* Mobile Drawer Overlay */}
+        {mobileOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <div
+              className="fixed inset-0 bg-on-surface/30"
+              onClick={() => setMobileOpen(false)}
+              aria-hidden="true"
+            />
+            <aside className="relative z-10 w-72 max-w-[85vw] bg-surface-container-lowest border-r border-outline-variant h-full p-4 overflow-y-auto">
+              {renderSidebarContent()}
+            </aside>
+          </div>
+        )}
 
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-surface-container-lowest border-r border-outline-variant min-h-screen sticky top-0 h-screen p-4 overflow-y-auto">
-        {renderSidebarContent()}
-      </aside>
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-surface-container-lowest border-r border-outline-variant min-h-screen sticky top-0 h-screen p-4 overflow-y-auto">
+          {renderSidebarContent()}
+        </aside>
 
-      {/* Main Content */}
-      <div className="flex-1 min-w-0 flex flex-col">{children}</div>
-    </div>
+        {/* Main Content */}
+        <div className="flex-1 min-w-0 flex flex-col">{children}</div>
+      </div>
+    </RolePortalGuard>
   );
 }

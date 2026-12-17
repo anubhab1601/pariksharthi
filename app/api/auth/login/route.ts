@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { authenticateUser } from '@/lib/auth-backend';
+import { authenticateUserPersistent } from '@/lib/auth-backend';
 import { attachSessionCookie } from '@/lib/auth-cookie';
 
 export async function POST(req: NextRequest) {
@@ -9,7 +9,7 @@ export async function POST(req: NextRequest) {
       password?: string;
     };
 
-    const result = authenticateUser({
+    const result = await authenticateUserPersistent({
       email: typeof body.email === 'string' ? body.email : '',
       password: typeof body.password === 'string' ? body.password : '',
     });

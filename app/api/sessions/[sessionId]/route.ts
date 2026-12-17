@@ -7,17 +7,40 @@ import {
   updateSessionAutoRelease,
 } from '@/lib/exam-backend';
 import { ClassroomSessionStatus } from '@/lib/types';
-import { verifyCookieCsrf } from '@/lib/auth-cookie';
+import { verifySessionToken } from '@/lib/auth-backend';
+import { extractAuthTokenFromRequest, verifyCookieCsrf } from '@/lib/auth-cookie';
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ sessionId: string }> }
 ) {
   try {
+    const token = extractAuthTokenFromRequest(req);
+    const actor = verifySessionToken(token);
+    if (!actor) {
+      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+    }
+    if (actor.role !== 'teacher' && actor.role !== 'admin') {
+      return NextResponse.json(
+        { error: 'Faculty or administrator access required.' },
+        { status: 403 }
+      );
+    }
+
     const { sessionId } = await context.params;
     const details = getClassroomSessionDetails(sessionId);
     if (!details) {
       return NextResponse.json({ error: 'Classroom session not found.' }, { status: 404 });
+    }
+    if (
+      actor.role === 'teacher' &&
+      details.session.teacherEmail &&
+      details.session.teacherEmail.toLowerCase() !== actor.email.toLowerCase()
+    ) {
+      return NextResponse.json(
+        { error: 'You do not have permission to view this classroom session.' },
+        { status: 403 }
+      );
     }
     return NextResponse.json(details);
   } catch {
@@ -36,7 +59,34 @@ export async function PATCH(
     return NextResponse.json({ error: 'Invalid request origin.' }, { status: 403 });
   }
   try {
+    const token = extractAuthTokenFromRequest(req);
+    const actor = verifySessionToken(token);
+    if (!actor) {
+      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+    }
+    if (actor.role !== 'teacher' && actor.role !== 'admin') {
+      return NextResponse.json(
+        { error: 'Faculty or administrator access required.' },
+        { status: 403 }
+      );
+    }
+
     const { sessionId } = await context.params;
+    const existing = getClassroomSessionDetails(sessionId);
+    if (!existing) {
+      return NextResponse.json({ error: 'Classroom session not found.' }, { status: 404 });
+    }
+    if (
+      actor.role === 'teacher' &&
+      existing.session.teacherEmail &&
+      existing.session.teacherEmail.toLowerCase() !== actor.email.toLowerCase()
+    ) {
+      return NextResponse.json(
+        { error: 'You do not have permission to modify this classroom session.' },
+        { status: 403 }
+      );
+    }
+
     const body = (await req.json()) as {
       status?: ClassroomSessionStatus;
       stopEarly?: boolean;

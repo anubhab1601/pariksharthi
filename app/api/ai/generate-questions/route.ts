@@ -1,14 +1,7 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { NextRequest, NextResponse } from 'next/server';
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+import { verifySessionToken } from '@/lib/auth-backend';
+import { extractAuthTokenFromRequest } from '@/lib/auth-cookie';
 
 interface GenerateRequestBody {
   subject?: string;
@@ -63,6 +56,18 @@ async function generateViaOpenRouter(prompt: string): Promise<unknown[] | null> 
 
 export async function POST(req: NextRequest) {
   try {
+    const token = extractAuthTokenFromRequest(req);
+    const actor = verifySessionToken(token);
+    if (!actor) {
+      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+    }
+    if (actor.role !== 'teacher' && actor.role !== 'admin') {
+      return NextResponse.json(
+        { error: 'Faculty or administrator access required.' },
+        { status: 403 }
+      );
+    }
+
     const hasOpenRouter = Boolean(process.env.OPENROUTER_API_KEY?.trim());
     const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
 
@@ -114,6 +119,14 @@ export async function POST(req: NextRequest) {
     }
 
     if (hasGemini) {
+      const ai = new GoogleGenAI({
+        apiKey: process.env.GEMINI_API_KEY,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
         contents: prompt,

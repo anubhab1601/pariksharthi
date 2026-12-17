@@ -48,15 +48,26 @@ export default function LoginPage() {
 
   const routeAuthenticatedUser = (user: PublicAuthUser, token: string) => {
     setAuthSession(user, token);
+    const params =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const redirectParam = params?.get('redirect') || '';
+    const isSafeRelative = redirectParam.startsWith('/') && !redirectParam.startsWith('//');
+
     if (user.role === 'admin') {
-      router.push('/admin');
+      router.push(isSafeRelative && redirectParam.startsWith('/admin') ? redirectParam : '/admin');
       return;
     }
     if (user.role === 'teacher') {
-      router.push('/teacher');
+      router.push(
+        isSafeRelative && redirectParam.startsWith('/teacher') ? redirectParam : '/teacher'
+      );
       return;
     }
-    router.push('/student');
+    router.push(
+      isSafeRelative && (redirectParam.startsWith('/student') || redirectParam.startsWith('/exam'))
+        ? redirectParam
+        : '/student'
+    );
   };
 
   const handleLogin = async (e: React.FormEvent) => {

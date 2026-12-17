@@ -39,6 +39,7 @@ workerScope.addEventListener('message', async (event: MessageEvent<QrWorkerReque
   try {
     const res = await fetch(`${origin}/api/sessions/${sessionId}/qr?tokenOnly=1`, {
       method: 'POST',
+      credentials: 'include',
       cache: 'no-store',
     });
 

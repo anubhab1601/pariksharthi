@@ -1,8 +1,7 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { auth } from '@/lib/firebase';
+import type { User } from 'firebase/auth';
 import type { PublicAuthUser } from '@/lib/auth-backend';
 
 interface FirebaseContextValue {
@@ -26,6 +25,8 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    let unsubscribe: (() => void) | undefined;
+
     void (async () => {
       try {
         const res = await fetch('/api/auth/me', {
@@ -49,12 +50,24 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       }
     })();
 
-    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser);
-    });
+    void (async () => {
+      try {
+        const [{ onAuthStateChanged }, { auth }] = await Promise.all([
+          import('firebase/auth'),
+          import('@/lib/firebase'),
+        ]);
+        if (!active) return;
+        unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+          if (active) setUser(firebaseUser);
+        });
+      } catch {
+        // Ignore Firebase client auth init errors
+      }
+    })();
+
     return () => {
       active = false;
-      unsubscribe();
+      if (unsubscribe) unsubscribe();
     };
   }, []);
 
@@ -76,8 +89,16 @@ export function FirebaseProvider({ children }: { children: React.ReactNode }) {
       credentials: 'include',
       headers: { 'X-Requested-With': 'XMLHttpRequest' },
     }).catch(() => {});
-    if (auth.currentUser) {
-      await signOut(auth).catch(() => {});
+    try {
+      const [{ signOut }, { auth }] = await Promise.all([
+        import('firebase/auth'),
+        import('@/lib/firebase'),
+      ]);
+      if (auth.currentUser) {
+        await signOut(auth).catch(() => {});
+      }
+    } catch {
+      // Ignore Firebase client signOut errors
     }
   }, []);
 

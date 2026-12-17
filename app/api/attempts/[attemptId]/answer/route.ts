@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { handleAttemptAction } from '@/lib/exam-backend';
+import { getAttemptState, handleAttemptAction } from '@/lib/exam-backend';
 import { AntiCheatViolationType } from '@/lib/types';
+import { verifySessionToken } from '@/lib/auth-backend';
+import { extractAuthTokenFromRequest } from '@/lib/auth-cookie';
 
 const ALLOWED_VIOLATIONS: AntiCheatViolationType[] = [
   'fullscreen_exit',
@@ -15,7 +17,29 @@ export async function POST(
   context: { params: Promise<{ attemptId: string }> }
 ) {
   try {
+    const token = extractAuthTokenFromRequest(req);
+    const actor = verifySessionToken(token);
+    if (!actor) {
+      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+    }
+    if (actor.role !== 'student') {
+      return NextResponse.json({ error: 'Student access required.' }, { status: 403 });
+    }
+
     const { attemptId } = await context.params;
+    const existingAttempt = getAttemptState(attemptId);
+    if (existingAttempt) {
+      const isOwner =
+        existingAttempt.studentId === actor.id ||
+        (Boolean(actor.registrationNumber) && existingAttempt.rollNo === actor.registrationNumber);
+      if (!isOwner) {
+        return NextResponse.json(
+          { error: 'You do not have permission to update this examination attempt.' },
+          { status: 403 }
+        );
+      }
+    }
+
     const body = (await req.json()) as {
       questionId?: string;
       selectedDisplayIndices?: number[];

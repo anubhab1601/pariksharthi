@@ -3,13 +3,26 @@ import {
   getTeacherStudentResultDetail,
   updateTeacherStudentResultEvaluation,
 } from '@/lib/exam-backend';
-import { verifyCookieCsrf } from '@/lib/auth-cookie';
+import { verifySessionToken } from '@/lib/auth-backend';
+import { extractAuthTokenFromRequest, verifyCookieCsrf } from '@/lib/auth-cookie';
 
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
+    const token = extractAuthTokenFromRequest(req);
+    const actor = verifySessionToken(token);
+    if (!actor) {
+      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+    }
+    if (actor.role !== 'teacher' && actor.role !== 'admin') {
+      return NextResponse.json(
+        { error: 'Faculty or administrator access required.' },
+        { status: 403 }
+      );
+    }
+
     const { id } = await context.params;
     const examId = req.nextUrl.searchParams.get('examId')?.trim() || undefined;
     const sessionId = req.nextUrl.searchParams.get('sessionId')?.trim() || undefined;
@@ -44,6 +57,18 @@ export async function PATCH(
     return NextResponse.json({ error: 'Invalid request origin.' }, { status: 403 });
   }
   try {
+    const token = extractAuthTokenFromRequest(req);
+    const actor = verifySessionToken(token);
+    if (!actor) {
+      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+    }
+    if (actor.role !== 'teacher' && actor.role !== 'admin') {
+      return NextResponse.json(
+        { error: 'Faculty or administrator access required.' },
+        { status: 403 }
+      );
+    }
+
     const { id } = await context.params;
     const body = (await req.json()) as {
       examId?: string;

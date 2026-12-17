@@ -6,15 +6,7 @@ import {
   signOut,
   type Auth,
 } from 'firebase/auth';
-import {
-  getFirestore,
-  doc,
-  getDoc,
-  getDocFromServer,
-  setDoc,
-  serverTimestamp,
-  type Firestore,
-} from 'firebase/firestore';
+import type { Firestore } from 'firebase/firestore';
 
 export const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || 'AIzaSyDyXuuOjT5Dyo7_8yrYISmQwNGj403_Gtw',
@@ -27,7 +19,19 @@ export const firebaseConfig = {
 
 const app: FirebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth: Auth = getAuth(app);
-export const db: Firestore = getFirestore(app);
+
+let cachedDb: Firestore | null = null;
+
+async function getLazyFirestore(): Promise<{
+  db: Firestore;
+  firestore: typeof import('firebase/firestore');
+}> {
+  const firestore = await import('firebase/firestore');
+  if (!cachedDb) {
+    cachedDb = firestore.getFirestore(app);
+  }
+  return { db: cachedDb, firestore };
+}
 
 /**
  * Provisions a Faculty Email/Password account in Firebase Auth using an isolated
@@ -108,7 +112,8 @@ export async function testConnection(): Promise<void> {
   if (typeof window === 'undefined' || connectionChecked) return;
   connectionChecked = true;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    const { db, firestore } = await getLazyFirestore();
+    await firestore.getDocFromServer(firestore.doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration: client is offline.');
@@ -135,7 +140,8 @@ export async function loadUserProfileFromFirestore(
   if (!auth.currentUser || !uid) return null;
   const path = `users/${uid}`;
   try {
-    const snap = await getDoc(doc(db, 'users', uid));
+    const { db, firestore } = await getLazyFirestore();
+    const snap = await firestore.getDoc(firestore.doc(db, 'users', uid));
     if (!snap.exists()) return null;
     const data = snap.data();
     return {
@@ -165,10 +171,12 @@ export async function saveUserProfileToFirestore(
   const safeIdCode = payload.rollOrEmployeeId.trim().slice(0, 64) || 'CS2024014';
   const safeEmail = (payload.email || auth.currentUser.email || '').trim().slice(0, 160);
 
+  const { db, firestore } = await getLazyFirestore();
+
   try {
-    const userRef = doc(db, 'users', uid);
-    const existing = await getDoc(userRef);
-    await setDoc(
+    const userRef = firestore.doc(db, 'users', uid);
+    const existing = await firestore.getDoc(userRef);
+    await firestore.setDoc(
       userRef,
       {
         uid,
@@ -179,8 +187,8 @@ export async function saveUserProfileToFirestore(
         semesterOrDesignation: safeSemOrDesig,
         rollOrEmployeeId: safeIdCode,
         onboardingCompleted: true,
-        createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        createdAt: existing.exists() ? existing.data().createdAt : firestore.serverTimestamp(),
+        updatedAt: firestore.serverTimestamp(),
       },
       { merge: false }
     );
@@ -189,15 +197,15 @@ export async function saveUserProfileToFirestore(
   }
 
   try {
-    await setDoc(
-      doc(db, 'users', uid, 'private', 'info'),
+    await firestore.setDoc(
+      firestore.doc(db, 'users', uid, 'private', 'info'),
       {
         uid,
         email: safeEmail,
         notifyExamPublished: payload.notifyExamPublished ?? true,
         notifyReminders: payload.notifyReminders ?? true,
         emailSummaryOnComplete: payload.emailSummaryOnComplete ?? true,
-        updatedAt: serverTimestamp(),
+        updatedAt: firestore.serverTimestamp(),
       },
       { merge: false }
     );

@@ -12,9 +12,19 @@ export async function GET(req: NextRequest) {
   try {
     const token = extractAuthTokenFromRequest(req);
     const actor = verifySessionToken(token);
+    if (!actor) {
+      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+    }
+    if (actor.role !== 'admin' && actor.role !== 'teacher') {
+      return NextResponse.json(
+        { error: 'Faculty or administrator access required.' },
+        { status: 403 }
+      );
+    }
+
     const queryTeacherEmail = req.nextUrl.searchParams.get('teacherEmail')?.trim().toLowerCase();
 
-    if (actor?.role === 'admin') {
+    if (actor.role === 'admin') {
       return NextResponse.json({
         sessions: listClassroomSessions({
           teacherEmail: queryTeacherEmail || undefined,
@@ -23,13 +33,8 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const teacherEmail = actor?.role === 'teacher' ? actor.email : queryTeacherEmail;
-    if (!teacherEmail) {
-      return NextResponse.json({ sessions: [] });
-    }
-
     return NextResponse.json({
-      sessions: listClassroomSessions({ teacherEmail }),
+      sessions: listClassroomSessions({ teacherEmail: actor.email }),
     });
   } catch {
     return NextResponse.json(
@@ -46,6 +51,15 @@ export async function POST(req: NextRequest) {
   try {
     const token = extractAuthTokenFromRequest(req);
     const actor = verifySessionToken(token);
+    if (!actor) {
+      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+    }
+    if (actor.role !== 'teacher') {
+      return NextResponse.json(
+        { error: 'Only faculty accounts can start classroom sessions.' },
+        { status: 403 }
+      );
+    }
 
     const body = (await req.json()) as {
       exam?: Examination;
@@ -56,22 +70,10 @@ export async function POST(req: NextRequest) {
       status?: ClassroomSessionStatus;
     };
 
-    const resolvedTeacherEmail =
-      actor?.role === 'teacher'
-        ? actor.email
-        : typeof body.teacherEmail === 'string'
-        ? body.teacherEmail.trim().toLowerCase()
-        : undefined;
-
-    const resolvedTeacherName =
-      actor?.role === 'teacher'
-        ? actor.name
-        : body.teacherName;
-
     const result = createOrStartClassroomSession({
       ...body,
-      teacherName: resolvedTeacherName,
-      teacherEmail: resolvedTeacherEmail,
+      teacherName: actor.name,
+      teacherEmail: actor.email,
     });
     if (result.error || !result.session) {
       return NextResponse.json(

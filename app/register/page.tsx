@@ -5,9 +5,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { GraduationCap, Eye, EyeOff, Building2 } from 'lucide-react';
 import {
-  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
   sendEmailVerification,
-  updateProfile,
 } from 'firebase/auth';
 import { auth } from '@/lib/firebase';
 import { useFirebase } from '@/components/firebase-provider';
@@ -89,13 +88,12 @@ export default function RegisterPage() {
         return;
       }
 
-      // Sync with Firebase Auth when Email/Password provider is enabled
+      // Sign in to client Firebase Auth session (account already persisted server-side)
       try {
-        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-        await updateProfile(cred.user, { displayName: cleanName });
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
         await sendEmailVerification(cred.user).catch(() => {});
       } catch {
-        // Continue cleanly when Firebase Email/Password sign-in is not yet toggled on
+        // Continue cleanly using authoritative server session
       }
 
       setAuthSession(data.user, data.token);

@@ -11,7 +11,7 @@ const nextConfig: NextConfig = {
     ignoreBuildErrors: false,
   },
   experimental: {
-    optimizePackageImports: ['lucide-react', 'motion'],
+    optimizePackageImports: ['lucide-react', 'firebase/auth', 'firebase/firestore'],
   },
   // Allow access to remote image placeholder.
   images: {
@@ -24,8 +24,6 @@ const nextConfig: NextConfig = {
       },
     ],
   },
-  output: 'standalone',
-  transpilePackages: ['motion'],
   webpack: (config, {dev}) => {
     // HMR is disabled in AI Studio via DISABLE_HMR env var.
     // Do not modify—file watching is disabled to prevent flickering during agent edits.

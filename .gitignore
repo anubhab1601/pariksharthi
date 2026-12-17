@@ -1,5 +1,7 @@
 node_modules/
 .next/
+.pariksharthi-data/
+dist/
 coverage/
 .DS_Store
 *.log

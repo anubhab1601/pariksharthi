@@ -2,7 +2,6 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { motion } from 'motion/react';
 import {
   GraduationCap,
   ShieldCheck,
@@ -151,12 +150,7 @@ export default function LandingPage() {
         {/* Hero Section */}
         <section className="bg-surface border-b border-outline-variant">
           <div className="max-w-7xl mx-auto px-6 py-16 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-            <motion.div
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.25 }}
-              className="lg:col-span-6 flex flex-col gap-6"
-            >
+            <div className="lg:col-span-6 flex flex-col gap-6">
               <div className="inline-flex items-center gap-2 self-start text-sm font-medium text-primary">
                 <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>C. V. Raman Global University · Smarter Assessments</span>
@@ -198,15 +192,10 @@ export default function LandingPage() {
                   <span>Transparent violation audit logs</span>
                 </div>
               </div>
-            </motion.div>
+            </div>
 
             {/* Realistic Product Dashboard Preview */}
-            <motion.div
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.25, delay: 0.08 }}
-              className="lg:col-span-6"
-            >
+            <div className="lg:col-span-6">
               <div className="bg-surface-container-lowest border border-outline-variant rounded-lg overflow-hidden">
                 <div className="bg-surface-container-low border-b border-outline-variant px-5 py-3.5 flex items-center justify-between gap-4">
                   <div className="flex items-center gap-2 text-sm font-semibold text-on-surface min-w-0">
@@ -309,7 +298,7 @@ export default function LandingPage() {
                   </div>
                 </div>
               </div>
-            </motion.div>
+            </div>
           </div>
         </section>
 

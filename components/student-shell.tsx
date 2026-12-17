@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { usePariksharthi } from '@/lib/pariksharthi-store';
 import { useFirebase } from '@/components/firebase-provider';
+import { RolePortalGuard } from '@/components/role-guard';
 
 interface StudentNavItem {
   label: string;
@@ -34,7 +35,11 @@ export function StudentShell({ children }: { children: React.ReactNode }) {
     (pathname.startsWith('/student/results/') && pathname !== '/student/results') ||
     pathname.startsWith('/student/exam/')
   ) {
-    return <>{children}</>;
+    return (
+      <RolePortalGuard requiredRole="student" portalName="Student Portal">
+        {children}
+      </RolePortalGuard>
+    );
   }
 
   const navItems: StudentNavItem[] = [
@@ -130,48 +135,50 @@ export function StudentShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-surface text-on-surface">
-      {/* Mobile Top Bar */}
-      <header className="lg:hidden bg-surface-container-lowest border-b border-outline-variant px-4 h-14 flex items-center justify-between sticky top-0 z-30">
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => setMobileOpen(true)}
-            aria-label="Open navigation menu"
-            className="w-10 h-10 rounded border border-outline-variant inline-flex items-center justify-center text-on-surface"
-          >
-            <Menu className="w-5 h-5" />
-          </button>
-          <Link href="/" className="font-headline text-base font-bold text-on-surface">
-            PARIKSHARTHI
-          </Link>
-        </div>
-        <span className="font-label text-xs text-on-surface-variant truncate max-w-[140px]">
-          {studentProfile.fullName}
-        </span>
-      </header>
+    <RolePortalGuard requiredRole="student" portalName="Student Portal">
+      <div className="min-h-screen flex flex-col lg:flex-row bg-surface text-on-surface">
+        {/* Mobile Top Bar */}
+        <header className="lg:hidden bg-surface-container-lowest border-b border-outline-variant px-4 h-14 flex items-center justify-between sticky top-0 z-30">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open navigation menu"
+              className="w-10 h-10 rounded border border-outline-variant inline-flex items-center justify-center text-on-surface"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <Link href="/" className="font-headline text-base font-bold text-on-surface">
+              PARIKSHARTHI
+            </Link>
+          </div>
+          <span className="font-label text-xs text-on-surface-variant truncate max-w-[140px]">
+            {studentProfile.fullName}
+          </span>
+        </header>
 
-      {/* Mobile Drawer Overlay */}
-      {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div
-            className="fixed inset-0 bg-on-surface/30"
-            onClick={() => setMobileOpen(false)}
-            aria-hidden="true"
-          />
-          <aside className="relative z-10 w-72 max-w-[85vw] bg-surface-container-lowest border-r border-outline-variant h-full p-4 overflow-y-auto">
-            {renderSidebar()}
-          </aside>
-        </div>
-      )}
+        {/* Mobile Drawer Overlay */}
+        {mobileOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <div
+              className="fixed inset-0 bg-on-surface/30"
+              onClick={() => setMobileOpen(false)}
+              aria-hidden="true"
+            />
+            <aside className="relative z-10 w-72 max-w-[85vw] bg-surface-container-lowest border-r border-outline-variant h-full p-4 overflow-y-auto">
+              {renderSidebar()}
+            </aside>
+          </div>
+        )}
 
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-surface-container-lowest border-r border-outline-variant min-h-screen sticky top-0 h-screen p-4 overflow-y-auto">
-        {renderSidebar()}
-      </aside>
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-surface-container-lowest border-r border-outline-variant min-h-screen sticky top-0 h-screen p-4 overflow-y-auto">
+          {renderSidebar()}
+        </aside>
 
-      {/* Main Workspace */}
-      <div className="flex-1 min-w-0 flex flex-col">{children}</div>
-    </div>
+        {/* Main Workspace */}
+        <div className="flex-1 min-w-0 flex flex-col">{children}</div>
+      </div>
+    </RolePortalGuard>
   );
 }

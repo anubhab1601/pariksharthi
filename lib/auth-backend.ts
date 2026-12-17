@@ -6,6 +6,10 @@ import path from 'path';
 export const CGU_EMAIL_DOMAIN = '@cgu-odisha.ac.in';
 export const UNIVERSITY_NAME = 'C. V. Raman Global University';
 
+const DEFAULT_FIREBASE_API_KEY = 'AIzaSyDyXuuOjT5Dyo7_8yrYISmQwNGj403_Gtw';
+const DEFAULT_FIREBASE_PROJECT_ID = 'pariksharthi';
+const SESSION_EXPIRY_SECONDS = 60 * 60 * 24 * 30; // 30 days
+
 export type AuthRole = 'student' | 'teacher' | 'admin';
 
 export interface AuthUserRecord {
@@ -39,6 +43,9 @@ interface AuthSessionPayload {
   sub: string;
   email: string;
   role: AuthRole;
+  name?: string;
+  department?: string;
+  registrationNumber?: string;
   iat: number;
   exp: number;
 }
@@ -46,6 +53,7 @@ interface AuthSessionPayload {
 interface AuthStore {
   usersByEmail: Map<string, AuthUserRecord>;
   claimedAdmin: AuthUserRecord | null;
+  deletedEmails: Set<string>;
   sessionSecret: string;
   loadedMtimeMs: number;
 }
@@ -53,10 +61,44 @@ interface AuthStore {
 interface PersistedAuthData {
   users: AuthUserRecord[];
   claimedAdmin: AuthUserRecord | null;
+  deletedEmails?: string[];
+}
+
+interface FirebaseDecodedProfileMeta {
+  role: AuthRole;
+  department?: string;
+  registrationNumber?: string;
+  status?: 'Active' | 'Deactivated';
+  createdAt?: number;
 }
 
 declare global {
   var __pariksharthiAuthStore: AuthStore | undefined;
+}
+
+function getFirebaseApiKey(): string {
+  return process.env.NEXT_PUBLIC_FIREBASE_API_KEY?.trim() || DEFAULT_FIREBASE_API_KEY;
+}
+
+function getFirebaseProjectId(): string {
+  return process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() || DEFAULT_FIREBASE_PROJECT_ID;
+}
+
+function resolveDeterministicSessionSecret(): string {
+  const configured = process.env.AUTH_SESSION_SECRET?.trim();
+  if (configured) return configured;
+
+  const seed = [
+    process.env.APP_ID?.trim() || '',
+    getFirebaseProjectId(),
+    getFirebaseApiKey(),
+    'pariksharthi-cgu-session-v1',
+  ].join(':');
+
+  return crypto
+    .createHmac('sha256', 'pariksharthi-cgu-persistent-session-key')
+    .update(seed)
+    .digest('hex');
 }
 
 function getAuthStoreFilePath(): string {
@@ -73,31 +115,47 @@ function getAuthStoreFilePath(): string {
 
 function getLegacyTmpAuthStorePath(): string {
   const baseDir = path.resolve(os.tmpdir());
-  const resolved = path.resolve(baseDir, 'pariksharthi-cgu-auth-store.json');
+  const fileName = process.env.AUTH_STORE_FILENAME?.trim()
+    ? `pariksharthi-${path.basename(process.env.AUTH_STORE_FILENAME.trim())}`
+    : 'pariksharthi-cgu-auth-store.json';
+  const resolved = path.resolve(baseDir, fileName);
   if (!resolved.startsWith(baseDir + path.sep)) {
     return path.join(baseDir, 'pariksharthi-cgu-auth-store.json');
   }
   return resolved;
 }
 
+function writeAtomicJsonFile(filePath: string, serialized: string): number {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, serialized, { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, filePath);
+  return fs.statSync(filePath).mtimeMs;
+}
+
 function persistAuthStore(store: AuthStore): void {
+  const payload: PersistedAuthData = {
+    users: Array.from(store.usersByEmail.values()),
+    claimedAdmin: store.claimedAdmin,
+    deletedEmails: Array.from(store.deletedEmails.values()),
+  };
+  const serialized = JSON.stringify(payload, null, 2);
+
   try {
     const filePath = getAuthStoreFilePath();
-    const dir = path.dirname(filePath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    const payload: PersistedAuthData = {
-      users: Array.from(store.usersByEmail.values()),
-      claimedAdmin: store.claimedAdmin,
-    };
-    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmpPath, filePath);
-    const stat = fs.statSync(filePath);
-    store.loadedMtimeMs = stat.mtimeMs;
+    store.loadedMtimeMs = writeAtomicJsonFile(filePath, serialized);
   } catch {
-    // Keep in-memory store operational even if filesystem is read-only
+    // Keep operating even if workspace path is read-only
+  }
+
+  try {
+    const tmpMirrorPath = getLegacyTmpAuthStorePath();
+    writeAtomicJsonFile(tmpMirrorPath, serialized);
+  } catch {
+    // Ignore tmp mirror errors
   }
 }
 
@@ -118,6 +176,13 @@ function loadParsedAuthData(store: AuthStore, raw: string): boolean {
     parsed.claimedAdmin && typeof parsed.claimedAdmin.email === 'string'
       ? parsed.claimedAdmin
       : null;
+  store.deletedEmails = new Set(
+    Array.isArray(parsed.deletedEmails)
+      ? parsed.deletedEmails
+          .filter((e): e is string => typeof e === 'string')
+          .map((e) => e.trim().toLowerCase())
+      : []
+  );
   return true;
 }
 
@@ -125,7 +190,6 @@ function syncAuthStoreFromDisk(store: AuthStore): void {
   try {
     const filePath = getAuthStoreFilePath();
     if (!fs.existsSync(filePath)) {
-      // One-time migration from legacy /tmp file if it still exists
       const legacyPath = getLegacyTmpAuthStorePath();
       if (fs.existsSync(legacyPath)) {
         const legacyRaw = fs.readFileSync(legacyPath, 'utf8');
@@ -152,8 +216,8 @@ function getAuthStore(): AuthStore {
     const initial: AuthStore = {
       usersByEmail: new Map<string, AuthUserRecord>(),
       claimedAdmin: null,
-      sessionSecret:
-        process.env.AUTH_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex'),
+      deletedEmails: new Set<string>(),
+      sessionSecret: resolveDeterministicSessionSecret(),
       loadedMtimeMs: -1,
     };
     syncAuthStoreFromDisk(initial);
@@ -162,6 +226,10 @@ function getAuthStore(): AuthStore {
     syncAuthStoreFromDisk(globalThis.__pariksharthiAuthStore);
   }
   return globalThis.__pariksharthiAuthStore;
+}
+
+export function resetAuthStoreForTests(): void {
+  globalThis.__pariksharthiAuthStore = undefined;
 }
 
 export function normalizeEmail(email: string): string {
@@ -176,6 +244,47 @@ export function isValidEmailFormat(email: string): boolean {
 export function isValidCguEmail(email: string): boolean {
   const normalized = normalizeEmail(email);
   return /^[a-z0-9._%+-]+@cgu-odisha\.ac\.in$/.test(normalized) && normalized.length <= 160;
+}
+
+export function encodeFirebaseProfilePhotoUrl(meta: FirebaseDecodedProfileMeta): string {
+  const params = new URLSearchParams();
+  params.set('v', '1');
+  params.set('role', meta.role);
+  if (meta.department) params.set('dept', meta.department.slice(0, 120));
+  if (meta.registrationNumber) params.set('reg', meta.registrationNumber.slice(0, 64));
+  if (meta.status) params.set('st', meta.status);
+  if (meta.createdAt) params.set('cat', String(meta.createdAt));
+  return `https://pariksharthi.firebaseapp.com/profile?${params.toString()}`;
+}
+
+export function decodeFirebaseProfilePhotoUrl(
+  photoUrl: string | null | undefined
+): FirebaseDecodedProfileMeta | null {
+  if (!photoUrl || typeof photoUrl !== 'string') return null;
+  try {
+    const parsed = new URL(photoUrl);
+    if (
+      parsed.hostname !== 'pariksharthi.firebaseapp.com' ||
+      parsed.pathname !== '/profile'
+    ) {
+      return null;
+    }
+    const roleParam = parsed.searchParams.get('role');
+    if (roleParam !== 'student' && roleParam !== 'teacher' && roleParam !== 'admin') {
+      return null;
+    }
+    const statusParam = parsed.searchParams.get('st');
+    const createdParam = Number(parsed.searchParams.get('cat') || '0');
+    return {
+      role: roleParam,
+      department: parsed.searchParams.get('dept') || undefined,
+      registrationNumber: parsed.searchParams.get('reg') || undefined,
+      status: statusParam === 'Deactivated' ? 'Deactivated' : 'Active',
+      createdAt: Number.isFinite(createdParam) && createdParam > 0 ? createdParam : undefined,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function hashPassword(password: string, salt?: string): { salt: string; hash: string } {
@@ -219,6 +328,223 @@ function getEnvAdminCredentials(): { email: string; password: string } | null {
   return { email, password };
 }
 
+async function firebasePostJson<T>(
+  endpoint: string,
+  body: Record<string, unknown>,
+  fetchImpl: typeof fetch = fetch
+): Promise<{ ok: boolean; status: number; data: T | null; errorMessage?: string }> {
+  const apiKey = getFirebaseApiKey();
+  if (!apiKey || process.env.DISABLE_FIREBASE_AUTH_SYNC === '1') {
+    return { ok: false, status: 0, data: null };
+  }
+  try {
+    const res = await fetchImpl(
+      `https://identitytoolkit.googleapis.com/v1/${endpoint}?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }
+    );
+    const json = (await res.json().catch(() => null)) as
+      | (T & { error?: { message?: string } })
+      | null;
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        data: json,
+        errorMessage: json?.error?.message,
+      };
+    }
+    return { ok: true, status: res.status, data: json };
+  } catch {
+    return { ok: false, status: 0, data: null };
+  }
+}
+
+async function firebaseCreateOrSyncAccount(input: {
+  email: string;
+  password: string;
+  displayName: string;
+  metadata: FirebaseDecodedProfileMeta;
+  fetchImpl?: typeof fetch;
+}): Promise<{ status: 'created' | 'synced' | 'email_exists_mismatch' | 'unavailable'; uid?: string }> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const photoUrl = encodeFirebaseProfilePhotoUrl(input.metadata);
+
+  const signUp = await firebasePostJson<{ idToken?: string; localId?: string }>(
+    'accounts:signUp',
+    {
+      email: input.email,
+      password: input.password,
+      returnSecureToken: true,
+    },
+    fetchImpl
+  );
+
+  if (signUp.ok && signUp.data?.idToken) {
+    await firebasePostJson(
+      'accounts:update',
+      {
+        idToken: signUp.data.idToken,
+        displayName: input.displayName,
+        photoUrl,
+        returnSecureToken: false,
+      },
+      fetchImpl
+    );
+    return { status: 'created', uid: signUp.data.localId };
+  }
+
+  if (signUp.errorMessage === 'EMAIL_EXISTS') {
+    const signIn = await firebasePostJson<{ idToken?: string; localId?: string }>(
+      'accounts:signInWithPassword',
+      {
+        email: input.email,
+        password: input.password,
+        returnSecureToken: true,
+      },
+      fetchImpl
+    );
+    if (signIn.ok && signIn.data?.idToken) {
+      await firebasePostJson(
+        'accounts:update',
+        {
+          idToken: signIn.data.idToken,
+          displayName: input.displayName,
+          photoUrl,
+          returnSecureToken: false,
+        },
+        fetchImpl
+      );
+      return { status: 'synced', uid: signIn.data.localId };
+    }
+    return { status: 'email_exists_mismatch' };
+  }
+
+  return { status: 'unavailable' };
+}
+
+async function firebaseSyncProfileMetadata(input: {
+  email: string;
+  password: string;
+  displayName: string;
+  metadata: FirebaseDecodedProfileMeta;
+  fetchImpl?: typeof fetch;
+}): Promise<boolean> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const signIn = await firebasePostJson<{ idToken?: string }>(
+    'accounts:signInWithPassword',
+    {
+      email: input.email,
+      password: input.password,
+      returnSecureToken: true,
+    },
+    fetchImpl
+  );
+  if (!signIn.ok || !signIn.data?.idToken) return false;
+
+  const updated = await firebasePostJson(
+    'accounts:update',
+    {
+      idToken: signIn.data.idToken,
+      displayName: input.displayName,
+      photoUrl: encodeFirebaseProfilePhotoUrl(input.metadata),
+      returnSecureToken: false,
+    },
+    fetchImpl
+  );
+  return updated.ok;
+}
+
+async function firebaseRecoverAccountOnSignIn(input: {
+  email: string;
+  password: string;
+  fetchImpl?: typeof fetch;
+}): Promise<
+  | { ok: true; uid: string; email: string; displayName: string; photoUrl?: string; disabled?: boolean }
+  | { ok: false; reason: 'invalid_credentials' | 'disabled' | 'unavailable' }
+> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const signIn = await firebasePostJson<{
+    idToken?: string;
+    localId?: string;
+    email?: string;
+    displayName?: string;
+  }>(
+    'accounts:signInWithPassword',
+    {
+      email: input.email,
+      password: input.password,
+      returnSecureToken: true,
+    },
+    fetchImpl
+  );
+
+  if (!signIn.ok || !signIn.data?.idToken) {
+    if (signIn.errorMessage === 'USER_DISABLED') {
+      return { ok: false, reason: 'disabled' };
+    }
+    if (signIn.status >= 400 && signIn.status < 500) {
+      return { ok: false, reason: 'invalid_credentials' };
+    }
+    return { ok: false, reason: 'unavailable' };
+  }
+
+  const lookup = await firebasePostJson<{
+    users?: Array<{
+      localId?: string;
+      email?: string;
+      displayName?: string;
+      photoUrl?: string;
+      disabled?: boolean;
+    }>;
+  }>('accounts:lookup', { idToken: signIn.data.idToken }, fetchImpl);
+
+  const profile = lookup.ok ? lookup.data?.users?.[0] : undefined;
+  if (profile?.disabled) {
+    return { ok: false, reason: 'disabled' };
+  }
+
+  return {
+    ok: true,
+    uid: profile?.localId || signIn.data.localId || '',
+    email: normalizeEmail(profile?.email || signIn.data.email || input.email),
+    displayName: profile?.displayName || signIn.data.displayName || '',
+    photoUrl: profile?.photoUrl,
+    disabled: profile?.disabled,
+  };
+}
+
+async function firebaseUpdateAccountPassword(input: {
+  email: string;
+  currentPassword: string;
+  newPassword: string;
+  fetchImpl?: typeof fetch;
+}): Promise<void> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const signIn = await firebasePostJson<{ idToken?: string }>(
+    'accounts:signInWithPassword',
+    {
+      email: input.email,
+      password: input.currentPassword,
+      returnSecureToken: true,
+    },
+    fetchImpl
+  );
+  if (!signIn.ok || !signIn.data?.idToken) return;
+  await firebasePostJson(
+    'accounts:update',
+    {
+      idToken: signIn.data.idToken,
+      password: input.newPassword,
+      returnSecureToken: false,
+    },
+    fetchImpl
+  );
+}
+
 export function getAdminSetupStatus(): {
   configured: boolean;
   envManaged: boolean;
@@ -234,15 +560,18 @@ export function getAdminSetupStatus(): {
   };
 }
 
-export function signSessionToken(user: Pick<PublicAuthUser, 'id' | 'email' | 'role'>): string {
+export function signSessionToken(user: Pick<PublicAuthUser, 'id' | 'email' | 'role' | 'name' | 'department' | 'registrationNumber'>): string {
   const store = getAuthStore();
   const nowSec = Math.floor(Date.now() / 1000);
   const payload: AuthSessionPayload = {
     sub: user.id,
     email: user.email,
     role: user.role,
+    name: user.name,
+    department: user.department,
+    registrationNumber: user.registrationNumber,
     iat: nowSec,
-    exp: nowSec + 60 * 60 * 12, // 12 hours
+    exp: nowSec + SESSION_EXPIRY_SECONDS,
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto
@@ -274,9 +603,12 @@ export function verifySessionToken(token: string | null | undefined): PublicAuth
     const nowSec = Math.floor(Date.now() / 1000);
     if (!parsed.exp || parsed.exp < nowSec) return null;
 
+    const normalizedEmail = normalizeEmail(parsed.email || '');
+    if (store.deletedEmails.has(normalizedEmail)) return null;
+
     if (parsed.role === 'admin') {
       const envAdmin = getEnvAdminCredentials();
-      if (envAdmin && envAdmin.email === parsed.email) {
+      if (envAdmin && envAdmin.email === normalizedEmail) {
         return {
           id: 'admin-primary',
           name: 'System Administrator',
@@ -288,15 +620,47 @@ export function verifySessionToken(token: string | null | undefined): PublicAuth
           createdAt: 0,
         };
       }
-      if (store.claimedAdmin && store.claimedAdmin.email === parsed.email) {
+      if (store.claimedAdmin && store.claimedAdmin.email === normalizedEmail) {
         return toPublicUser(store.claimedAdmin);
+      }
+      // Preserve valid signed admin token across stateless instance restarts
+      if (parsed.sub && normalizedEmail) {
+        return {
+          id: parsed.sub,
+          name: parsed.name || 'System Administrator',
+          email: normalizedEmail,
+          role: 'admin',
+          university: UNIVERSITY_NAME,
+          department: 'Administration',
+          status: 'Active',
+          createdAt: parsed.iat ? parsed.iat * 1000 : 0,
+        };
       }
       return null;
     }
 
-    const record = store.usersByEmail.get(normalizeEmail(parsed.email));
-    if (!record || record.status !== 'Active') return null;
-    return toPublicUser(record);
+    const record = store.usersByEmail.get(normalizedEmail);
+    if (record) {
+      if (record.status !== 'Active') return null;
+      return toPublicUser(record);
+    }
+
+    // Preserve valid HMAC-signed student/faculty sessions across stateless container restarts
+    if (parsed.sub && normalizedEmail && (parsed.role === 'teacher' || parsed.role === 'student')) {
+      return {
+        id: parsed.sub,
+        name: parsed.name || (parsed.role === 'teacher' ? 'Faculty Member' : 'Student'),
+        email: normalizedEmail,
+        role: parsed.role,
+        university: UNIVERSITY_NAME,
+        department: parsed.department || (parsed.role === 'teacher' ? 'Computer Science' : 'B.Tech'),
+        registrationNumber: parsed.registrationNumber,
+        status: 'Active',
+        createdAt: parsed.iat ? parsed.iat * 1000 : Date.now(),
+      };
+    }
+
+    return null;
   } catch {
     return null;
   }
@@ -361,10 +725,34 @@ export function claimInitialAdmin(input: {
   };
 
   store.claimedAdmin = record;
+  store.deletedEmails.delete(email);
   persistAuthStore(store);
   const user = toPublicUser(record);
   const token = signSessionToken(user);
   return { user, token };
+}
+
+export async function claimInitialAdminPersistent(
+  input: { email: string; password: string; name?: string },
+  options?: { fetchImpl?: typeof fetch }
+): Promise<{ user?: PublicAuthUser; token?: string; error?: string; status?: number }> {
+  const local = claimInitialAdmin(input);
+  if (local.error || !local.user) return local;
+
+  await firebaseCreateOrSyncAccount({
+    email: local.user.email,
+    password: input.password,
+    displayName: local.user.name,
+    metadata: {
+      role: 'admin',
+      department: 'Administration',
+      status: 'Active',
+      createdAt: local.user.createdAt,
+    },
+    fetchImpl: options?.fetchImpl,
+  }).catch(() => {});
+
+  return local;
 }
 
 export function registerStudentAccount(input: {
@@ -436,6 +824,108 @@ export function registerStudentAccount(input: {
     updatedAt: now,
   };
 
+  store.deletedEmails.delete(email);
+  store.usersByEmail.set(email, record);
+  persistAuthStore(store);
+  const user = toPublicUser(record);
+  const token = signSessionToken(user);
+  return { user, token };
+}
+
+export async function registerStudentAccountPersistent(
+  input: {
+    name: string;
+    email: string;
+    registrationNumber: string;
+    password: string;
+  },
+  options?: { fetchImpl?: typeof fetch }
+): Promise<{ user?: PublicAuthUser; token?: string; error?: string; status?: number }> {
+  const store = getAuthStore();
+  const name = (input.name || '').trim().slice(0, 120);
+  const email = normalizeEmail(input.email || '');
+  const registrationNumber = (input.registrationNumber || '').trim().toUpperCase().slice(0, 64);
+  const password = input.password || '';
+
+  if (name.length < 2) {
+    return { error: 'Please enter your full name.', status: 400 };
+  }
+  if (!isValidCguEmail(email)) {
+    return {
+      error: `CGU Mail ID must end with ${CGU_EMAIL_DOMAIN} (e.g. university_mail@cgu-odisha.ac.in).`,
+      status: 400,
+    };
+  }
+  if (registrationNumber.length < 3) {
+    return { error: 'Please enter your valid University Registration Number.', status: 400 };
+  }
+  if (password.length < 8 || password.length > 128) {
+    return { error: 'Password must be between 8 and 128 characters long.', status: 400 };
+  }
+
+  const envAdmin = getEnvAdminCredentials();
+  if (
+    (envAdmin && envAdmin.email === email) ||
+    (store.claimedAdmin && store.claimedAdmin.email === email) ||
+    store.usersByEmail.has(email)
+  ) {
+    return {
+      error: 'An account with this CGU Mail ID already exists. Please sign in instead.',
+      status: 409,
+    };
+  }
+
+  for (const existing of store.usersByEmail.values()) {
+    if (
+      existing.role === 'student' &&
+      existing.registrationNumber?.toUpperCase() === registrationNumber
+    ) {
+      return {
+        error: 'This University Registration Number is already registered.',
+        status: 409,
+      };
+    }
+  }
+
+  const now = Date.now();
+  const cloudSync = await firebaseCreateOrSyncAccount({
+    email,
+    password,
+    displayName: name,
+    metadata: {
+      role: 'student',
+      department: 'B.Tech',
+      registrationNumber,
+      status: 'Active',
+      createdAt: now,
+    },
+    fetchImpl: options?.fetchImpl,
+  });
+
+  if (cloudSync.status === 'email_exists_mismatch') {
+    return {
+      error: 'An account with this CGU Mail ID already exists. Please sign in instead.',
+      status: 409,
+    };
+  }
+
+  const { salt, hash } = hashPassword(password);
+  const record: AuthUserRecord = {
+    id: cloudSync.uid ? `stu-${cloudSync.uid}` : `stu-${crypto.randomBytes(8).toString('hex')}`,
+    name,
+    email,
+    role: 'student',
+    university: UNIVERSITY_NAME,
+    registrationNumber,
+    department: 'B.Tech',
+    status: 'Active',
+    passwordSalt: salt,
+    passwordHash: hash,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  store.deletedEmails.delete(email);
   store.usersByEmail.set(email, record);
   persistAuthStore(store);
   const user = toPublicUser(record);
@@ -509,6 +999,128 @@ export function authenticateUser(input: {
   return { user, token: signSessionToken(user) };
 }
 
+export async function authenticateUserPersistent(
+  input: {
+    email: string;
+    password: string;
+  },
+  options?: { fetchImpl?: typeof fetch }
+): Promise<{ user?: PublicAuthUser; token?: string; error?: string; status?: number }> {
+  const email = normalizeEmail(input.email || '');
+  const password = input.password || '';
+
+  if (!isValidEmailFormat(email) || !password) {
+    return { error: 'Please enter a valid email address and password.', status: 400 };
+  }
+
+  const store = getAuthStore();
+  const localResult = authenticateUser({ email, password });
+  if (localResult.user && localResult.token) {
+    if (localResult.user.role === 'teacher' || localResult.user.role === 'student') {
+      void firebaseSyncProfileMetadata({
+        email,
+        password,
+        displayName: localResult.user.name,
+        metadata: {
+          role: localResult.user.role,
+          department: localResult.user.department,
+          registrationNumber: localResult.user.registrationNumber,
+          status: localResult.user.status,
+          createdAt: localResult.user.createdAt,
+        },
+        fetchImpl: options?.fetchImpl,
+      }).catch(() => {});
+    }
+    return localResult;
+  }
+  // If local account exists and was explicitly deactivated or failed password verification, return immediately
+  if (localResult.status === 403 || store.usersByEmail.has(email) || store.claimedAdmin?.email === email) {
+    return localResult;
+  }
+  if (store.deletedEmails.has(email)) {
+    return { error: 'Invalid email address or password.', status: 401 };
+  }
+
+  // Account not in ephemeral disk cache (e.g. server restarted or scaled to a fresh instance) ->
+  // verify & recover seamlessly from Firebase Auth cloud storage.
+  const recovered = await firebaseRecoverAccountOnSignIn({
+    email,
+    password,
+    fetchImpl: options?.fetchImpl,
+  });
+
+  if (!recovered.ok) {
+    if (recovered.reason === 'disabled') {
+      return { error: 'This account has been deactivated by the Administrator.', status: 403 };
+    }
+    return { error: 'Invalid email address or password.', status: 401 };
+  }
+
+  const decoded = decodeFirebaseProfilePhotoUrl(recovered.photoUrl);
+  if (decoded?.status === 'Deactivated') {
+    return { error: 'This account has been deactivated by the Administrator.', status: 403 };
+  }
+
+  const now = Date.now();
+  const { salt, hash } = hashPassword(password);
+
+  if (decoded?.role === 'admin') {
+    const adminRecord: AuthUserRecord = {
+      id: 'admin-primary',
+      name: recovered.displayName || 'System Administrator',
+      email,
+      role: 'admin',
+      university: UNIVERSITY_NAME,
+      department: 'Administration',
+      status: 'Active',
+      passwordSalt: salt,
+      passwordHash: hash,
+      createdAt: decoded.createdAt || now,
+      updatedAt: now,
+    };
+    store.claimedAdmin = adminRecord;
+    persistAuthStore(store);
+    const adminUser = toPublicUser(adminRecord);
+    return { user: adminUser, token: signSessionToken(adminUser) };
+  }
+
+  const inferredRole: 'teacher' | 'student' =
+    decoded?.role === 'teacher'
+      ? 'teacher'
+      : decoded?.role === 'student'
+      ? 'student'
+      : /^(Prof\.|Dr\.)\s*/i.test(recovered.displayName || '')
+      ? 'teacher'
+      : 'student';
+
+  const restoredRecord: AuthUserRecord = {
+    id:
+      recovered.uid
+        ? `${inferredRole === 'teacher' ? 'fac' : 'stu'}-${recovered.uid}`
+        : `${inferredRole === 'teacher' ? 'fac' : 'stu'}-${crypto.randomBytes(8).toString('hex')}`,
+    name:
+      recovered.displayName ||
+      (inferredRole === 'teacher' ? 'Faculty Member' : email.split('@')[0] || 'Student'),
+    email,
+    role: inferredRole,
+    university: UNIVERSITY_NAME,
+    department:
+      decoded?.department || (inferredRole === 'teacher' ? 'Computer Science' : 'B.Tech'),
+    registrationNumber: decoded?.registrationNumber,
+    status: 'Active',
+    passwordSalt: salt,
+    passwordHash: hash,
+    createdAt: decoded?.createdAt || now,
+    updatedAt: now,
+  };
+
+  store.usersByEmail.set(email, restoredRecord);
+  persistAuthStore(store);
+
+  const user = toPublicUser(restoredRecord);
+  return { user, token: signSessionToken(user) };
+}
+
 export function createFacultyAccountByAdmin(input: {
   name: string;
   email: string;
@@ -559,6 +1171,92 @@ export function createFacultyAccountByAdmin(input: {
     updatedAt: now,
   };
 
+  store.deletedEmails.delete(email);
+  store.usersByEmail.set(email, record);
+  persistAuthStore(store);
+  return { user: toPublicUser(record) };
+}
+
+export async function createFacultyAccountByAdminPersistent(
+  input: {
+    name: string;
+    email: string;
+    password: string;
+    department?: string;
+  },
+  options?: { fetchImpl?: typeof fetch }
+): Promise<{ user?: PublicAuthUser; error?: string; status?: number }> {
+  const store = getAuthStore();
+  const name = (input.name || '').trim().slice(0, 120);
+  const email = normalizeEmail(input.email || '');
+  const password = input.password || '';
+  const department = (input.department || 'Computer Science').trim().slice(0, 120) || 'Computer Science';
+
+  if (name.length < 2) {
+    return { error: 'Please enter the faculty member’s full name.', status: 400 };
+  }
+  if (!isValidCguEmail(email)) {
+    return {
+      error: `Faculty CGU Mail ID must end with ${CGU_EMAIL_DOMAIN}.`,
+      status: 400,
+    };
+  }
+  if (password.length < 8 || password.length > 128) {
+    return { error: 'Assigned password must be between 8 and 128 characters.', status: 400 };
+  }
+
+  const envAdmin = getEnvAdminCredentials();
+  const existingRecord = store.usersByEmail.get(email);
+  if (
+    (envAdmin && envAdmin.email === email) ||
+    (store.claimedAdmin && store.claimedAdmin.email === email) ||
+    existingRecord?.role === 'teacher'
+  ) {
+    return { error: 'An account with this CGU Mail ID already exists.', status: 409 };
+  }
+
+  const now = Date.now();
+  const cloudSync = await firebaseCreateOrSyncAccount({
+    email,
+    password,
+    displayName: name,
+    metadata: {
+      role: 'teacher',
+      department,
+      status: 'Active',
+      createdAt: existingRecord?.createdAt || now,
+    },
+    fetchImpl: options?.fetchImpl,
+  });
+
+  if (cloudSync.status === 'email_exists_mismatch' && !existingRecord) {
+    return {
+      error:
+        'An account with this CGU Mail ID already exists in authentication storage. Ask the faculty member to sign in, or switch their role to Faculty from the Directory.',
+      status: 409,
+    };
+  }
+
+  const { salt, hash } = hashPassword(password);
+  const record: AuthUserRecord = {
+    id: cloudSync.uid
+      ? `fac-${cloudSync.uid}`
+      : existingRecord
+      ? existingRecord.id.replace(/^stu-/, 'fac-')
+      : `fac-${crypto.randomBytes(8).toString('hex')}`,
+    name,
+    email,
+    role: 'teacher',
+    university: UNIVERSITY_NAME,
+    department,
+    status: 'Active',
+    passwordSalt: salt,
+    passwordHash: hash,
+    createdAt: existingRecord?.createdAt || now,
+    updatedAt: now,
+  };
+
+  store.deletedEmails.delete(email);
   store.usersByEmail.set(email, record);
   persistAuthStore(store);
   return { user: toPublicUser(record) };
@@ -566,8 +1264,10 @@ export function createFacultyAccountByAdmin(input: {
 
 export function updateManagedUserByAdmin(input: {
   userId: string;
-  action: 'toggle_status' | 'reset_password' | 'delete_user';
+  action: 'toggle_status' | 'reset_password' | 'delete_user' | 'set_role';
   newPassword?: string;
+  role?: 'teacher' | 'student';
+  department?: string;
 }): { user?: PublicAuthUser; deletedUserId?: string; error?: string; status?: number } {
   const store = getAuthStore();
   let target: AuthUserRecord | undefined;
@@ -585,12 +1285,36 @@ export function updateManagedUserByAdmin(input: {
 
   if (input.action === 'delete_user') {
     store.usersByEmail.delete(targetEmail);
+    store.deletedEmails.add(targetEmail);
     persistAuthStore(store);
     return { deletedUserId: target.id };
   }
 
   if (input.action === 'toggle_status') {
     target.status = target.status === 'Active' ? 'Deactivated' : 'Active';
+    target.updatedAt = Date.now();
+    persistAuthStore(store);
+    return { user: toPublicUser(target) };
+  }
+
+  if (input.action === 'set_role') {
+    if (input.role !== 'teacher' && input.role !== 'student') {
+      return { error: 'Valid role (teacher or student) is required.', status: 400 };
+    }
+    target.role = input.role;
+    if (input.role === 'teacher') {
+      target.id = target.id.replace(/^stu-/, 'fac-');
+      target.registrationNumber = undefined;
+      const cleanDept = input.department?.trim().slice(0, 120);
+      target.department =
+        cleanDept ||
+        (target.department && target.department !== 'B.Tech'
+          ? target.department
+          : 'Computer Science & Engineering');
+    } else {
+      target.id = target.id.replace(/^fac-/, 'stu-');
+      target.department = input.department?.trim().slice(0, 120) || 'B.Tech';
+    }
     target.updatedAt = Date.now();
     persistAuthStore(store);
     return { user: toPublicUser(target) };
@@ -610,6 +1334,39 @@ export function updateManagedUserByAdmin(input: {
   }
 
   return { error: 'Unsupported action.', status: 400 };
+}
+
+export function syncCachedFacultyRolesByAdmin(
+  entries: Array<{ email?: string; name?: string; department?: string; role?: AuthRole }>
+): PublicAuthUser[] {
+  const store = getAuthStore();
+  let changed = false;
+
+  for (const entry of entries) {
+    if (entry.role !== 'teacher' || typeof entry.email !== 'string') continue;
+    const email = normalizeEmail(entry.email);
+    const existing = store.usersByEmail.get(email);
+    if (!existing) continue;
+    if (existing.role !== 'teacher' && !existing.registrationNumber) {
+      existing.role = 'teacher';
+      existing.id = existing.id.replace(/^stu-/, 'fac-');
+      if (entry.name && (!existing.name || existing.name === email.split('@')[0])) {
+        existing.name = entry.name.trim().slice(0, 120);
+      }
+      existing.department =
+        entry.department?.trim().slice(0, 120) ||
+        (existing.department && existing.department !== 'B.Tech'
+          ? existing.department
+          : 'Computer Science & Engineering');
+      existing.updatedAt = Date.now();
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    persistAuthStore(store);
+  }
+  return listAllManagedUsers();
 }
 
 export function changeAuthenticatedPassword(input: {
@@ -669,6 +1426,27 @@ export function changeAuthenticatedPassword(input: {
   record.updatedAt = Date.now();
   persistAuthStore(store);
   return { ok: true };
+}
+
+export async function changeAuthenticatedPasswordPersistent(
+  input: {
+    actor: PublicAuthUser;
+    currentPassword: string;
+    newPassword: string;
+  },
+  options?: { fetchImpl?: typeof fetch }
+): Promise<{ ok?: boolean; error?: string; status?: number }> {
+  const local = changeAuthenticatedPassword(input);
+  if (local.error) return local;
+
+  await firebaseUpdateAccountPassword({
+    email: input.actor.email,
+    currentPassword: input.currentPassword,
+    newPassword: input.newPassword,
+    fetchImpl: options?.fetchImpl,
+  }).catch(() => {});
+
+  return local;
 }
 
 export function listAllManagedUsers(): PublicAuthUser[] {

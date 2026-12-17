@@ -1,11 +1,50 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Search, UserPlus, X, KeyRound, Eye, EyeOff, Trash2 } from 'lucide-react';
+import { Search, UserPlus, X, KeyRound, Eye, EyeOff, Trash2, UserCheck } from 'lucide-react';
 import { useFirebase } from '@/components/firebase-provider';
-import { createFacultyFirebaseAccount } from '@/lib/firebase';
 import { safeFetchJson } from '@/lib/safe-fetch';
 import type { PublicAuthUser } from '@/lib/auth-backend';
+
+const ADMIN_DIRECTORY_CACHE_KEY = 'pariksharthi_admin_directory_cache_v1';
+
+function readCachedDirectory(): PublicAuthUser[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(ADMIN_DIRECTORY_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as PublicAuthUser[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedDirectory(list: PublicAuthUser[]): PublicAuthUser[] {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(ADMIN_DIRECTORY_CACHE_KEY, JSON.stringify(list));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  return list;
+}
+
+function mergeCachedDirectory(serverUsers: PublicAuthUser[]): PublicAuthUser[] {
+  const byEmail = new Map<string, PublicAuthUser>();
+  for (const cached of readCachedDirectory()) {
+    if (cached && typeof cached.email === 'string') {
+      byEmail.set(cached.email.trim().toLowerCase(), cached);
+    }
+  }
+  for (const u of serverUsers) {
+    byEmail.set(u.email.trim().toLowerCase(), u);
+  }
+  return writeCachedDirectory(
+    Array.from(byEmail.values()).sort((a, b) => b.createdAt - a.createdAt)
+  );
+}
 
 const CGU_DOMAIN_REGEX = /^[a-z0-9._%+-]+@cgu-odisha\.ac\.in$/i;
 
@@ -39,6 +78,22 @@ export default function AdminUsersPage() {
     let active = true;
     const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
     void (async () => {
+      const cachedTeachers = readCachedDirectory().filter((u) => u.role === 'teacher');
+      if (cachedTeachers.length > 0) {
+        const syncRes = await safeFetchJson<{ users?: PublicAuthUser[] }>('/api/admin/users', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ entries: cachedTeachers }),
+        });
+        if (!active) return;
+        if (syncRes.ok && Array.isArray(syncRes.data?.users)) {
+          setUsers(mergeCachedDirectory(syncRes.data.users));
+          setLoading(false);
+          return;
+        }
+      }
+
       const { ok, data } = await safeFetchJson<{ users?: PublicAuthUser[] }>('/api/admin/users', {
         cache: 'no-store',
         credentials: 'include',
@@ -46,7 +101,7 @@ export default function AdminUsersPage() {
       });
       if (!active) return;
       if (ok && Array.isArray(data?.users)) {
-        setUsers(data.users);
+        setUsers(mergeCachedDirectory(data.users));
       }
       setLoading(false);
     })();
@@ -116,9 +171,7 @@ export default function AdminUsersPage() {
         return;
       }
 
-      await createFacultyFirebaseAccount(cleanEmail, facultyPassword, cleanName).catch(() => {});
-
-      setUsers((prev) => [data.faculty!, ...prev]);
+      setUsers((prev) => mergeCachedDirectory([data.faculty!, ...prev]));
       setStatusMessage(`Added faculty account for ${cleanName} (${cleanEmail}).`);
       setFacultyName('');
       setFacultyEmail('');
@@ -126,6 +179,29 @@ export default function AdminUsersPage() {
       setModalOpen(false);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSwitchRole = async (user: PublicAuthUser) => {
+    const nextRole = user.role === 'teacher' ? 'student' : 'teacher';
+    const { ok, data } = await safeFetchJson<{ user?: PublicAuthUser }>('/api/admin/faculty', {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
+      body: JSON.stringify({
+        userId: user.id,
+        action: 'set_role',
+        role: nextRole,
+      }),
+    });
+    if (ok && data?.user) {
+      setUsers((prev) => writeCachedDirectory(prev.map((u) => (u.id === user.id ? data.user! : u))));
+      setStatusMessage(
+        `${user.name} updated to ${nextRole === 'teacher' ? 'Faculty' : 'Student'}.`
+      );
     }
   };
 
@@ -140,7 +216,7 @@ export default function AdminUsersPage() {
       body: JSON.stringify({ userId: user.id, action: 'toggle_status' }),
     });
     if (ok && data?.user) {
-      setUsers((prev) => prev.map((u) => (u.id === user.id ? data.user! : u)));
+      setUsers((prev) => writeCachedDirectory(prev.map((u) => (u.id === user.id ? data.user! : u))));
       setStatusMessage(
         `${user.name} account ${data.user.status === 'Active' ? 'reactivated' : 'deactivated'}.`
       );
@@ -158,7 +234,7 @@ export default function AdminUsersPage() {
       body: JSON.stringify({ userId: user.id, action: 'delete_user' }),
     });
     if (ok) {
-      setUsers((prev) => prev.filter((u) => u.id !== user.id));
+      setUsers((prev) => writeCachedDirectory(prev.filter((u) => u.id !== user.id)));
       setStatusMessage(`Removed account for ${user.name} (${user.email}).`);
     }
     setConfirmDeleteId(null);
@@ -328,6 +404,14 @@ export default function AdminUsersPage() {
                       </span>
                     </td>
                     <td className="px-5 py-4 text-right space-x-3 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => void handleSwitchRole(user)}
+                        className="font-label text-xs font-medium text-secondary hover:underline inline-flex items-center gap-1"
+                      >
+                        <UserCheck className="w-3 h-3" />
+                        {user.role === 'teacher' ? 'Make Student' : 'Make Faculty'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => {

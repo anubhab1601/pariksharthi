@@ -7,13 +7,17 @@ export async function GET(req: NextRequest) {
   try {
     const token = extractAuthTokenFromRequest(req);
     const actor = verifySessionToken(token);
-    const queryRoll = req.nextUrl.searchParams.get('rollNo')?.trim() ?? '';
+    if (!actor) {
+      return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+    }
+    if (actor.role !== 'student') {
+      return NextResponse.json(
+        { error: 'Student portal access required.' },
+        { status: 403 }
+      );
+    }
 
-    const effectiveRollNo =
-      actor?.role === 'student' && actor.registrationNumber
-        ? actor.registrationNumber
-        : queryRoll;
-
+    const effectiveRollNo = actor.registrationNumber || '';
     if (!effectiveRollNo) {
       return NextResponse.json({ results: [] });
     }

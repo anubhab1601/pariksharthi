@@ -1,11 +1,34 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { submitAttemptExplicitly } from '@/lib/exam-backend';
+import { getAttemptState, submitAttemptExplicitly } from '@/lib/exam-backend';
+import { verifySessionToken } from '@/lib/auth-backend';
+import { extractAuthTokenFromRequest } from '@/lib/auth-cookie';
 
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ attemptId: string }> }
 ) {
+  const token = extractAuthTokenFromRequest(req);
+  const actor = verifySessionToken(token);
+  if (!actor) {
+    return NextResponse.json({ error: 'Authentication required.' }, { status: 401 });
+  }
+  if (actor.role !== 'student') {
+    return NextResponse.json({ error: 'Student access required.' }, { status: 403 });
+  }
+
   const { attemptId } = await context.params;
+  const existingAttempt = getAttemptState(attemptId);
+  if (existingAttempt) {
+    const isOwner =
+      existingAttempt.studentId === actor.id ||
+      (Boolean(actor.registrationNumber) && existingAttempt.rollNo === actor.registrationNumber);
+    if (!isOwner) {
+      return NextResponse.json(
+        { error: 'You do not have permission to submit this examination attempt.' },
+        { status: 403 }
+      );
+    }
+  }
   let lastAnswer: { questionId?: string; selectedDisplayIndices?: number[] } | undefined;
   try {
     const raw = await req.text();

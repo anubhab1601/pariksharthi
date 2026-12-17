@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  createFacultyAccountByAdmin,
+  createFacultyAccountByAdminPersistent,
   listAllManagedUsers,
   updateManagedUserByAdmin,
   verifySessionToken,
@@ -44,7 +44,7 @@ export async function POST(req: NextRequest) {
       department?: string;
     };
 
-    const result = createFacultyAccountByAdmin({
+    const result = await createFacultyAccountByAdminPersistent({
       name: typeof body.name === 'string' ? body.name : '',
       email: typeof body.email === 'string' ? body.email : '',
       password: typeof body.password === 'string' ? body.password : '',
@@ -77,15 +77,18 @@ export async function PATCH(req: NextRequest) {
   try {
     const body = (await req.json()) as {
       userId?: string;
-      action?: 'toggle_status' | 'reset_password' | 'delete_user';
+      action?: 'toggle_status' | 'reset_password' | 'delete_user' | 'set_role';
       newPassword?: string;
+      role?: 'teacher' | 'student';
+      department?: string;
     };
 
     if (
       !body.userId ||
       (body.action !== 'toggle_status' &&
         body.action !== 'reset_password' &&
-        body.action !== 'delete_user')
+        body.action !== 'delete_user' &&
+        body.action !== 'set_role')
     ) {
       return NextResponse.json({ error: 'Invalid update request.' }, { status: 400 });
     }
@@ -94,6 +97,8 @@ export async function PATCH(req: NextRequest) {
       userId: body.userId,
       action: body.action,
       newPassword: typeof body.newPassword === 'string' ? body.newPassword : undefined,
+      role: body.role === 'teacher' || body.role === 'student' ? body.role : undefined,
+      department: typeof body.department === 'string' ? body.department : undefined,
     });
 
     if (result.error) {

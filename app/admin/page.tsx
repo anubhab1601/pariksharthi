@@ -12,10 +12,44 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { useFirebase } from '@/components/firebase-provider';
-import { createFacultyFirebaseAccount } from '@/lib/firebase';
 import { safeFetchJson } from '@/lib/safe-fetch';
 import type { PublicAuthUser } from '@/lib/auth-backend';
 import type { PublicClassroomSession } from '@/lib/types';
+
+const ADMIN_DIRECTORY_CACHE_KEY = 'pariksharthi_admin_directory_cache_v1';
+
+function readCachedAdminDirectory(): PublicAuthUser[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(ADMIN_DIRECTORY_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as PublicAuthUser[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function mergeAndCacheAdminDirectory(serverUsers: PublicAuthUser[]): PublicAuthUser[] {
+  const byEmail = new Map<string, PublicAuthUser>();
+  for (const cached of readCachedAdminDirectory()) {
+    if (cached && typeof cached.email === 'string') {
+      byEmail.set(cached.email.trim().toLowerCase(), cached);
+    }
+  }
+  for (const user of serverUsers) {
+    byEmail.set(user.email.trim().toLowerCase(), user);
+  }
+  const merged = Array.from(byEmail.values()).sort((a, b) => b.createdAt - a.createdAt);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(ADMIN_DIRECTORY_CACHE_KEY, JSON.stringify(merged));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  return merged;
+}
 
 const CGU_DOMAIN_REGEX = /^[a-z0-9._%+-]+@cgu-odisha\.ac\.in$/i;
 
@@ -49,12 +83,23 @@ export default function AdminDashboardPage() {
   const loadManagedUsers = useCallback(async () => {
     setLoadingUsers(true);
     const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
+    const cachedTeachers = readCachedAdminDirectory().filter((u) => u.role === 'teacher');
+    const usersPromise =
+      cachedTeachers.length > 0
+        ? safeFetchJson<{ users?: PublicAuthUser[] }>('/api/admin/users', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({ entries: cachedTeachers }),
+          })
+        : safeFetchJson<{ users?: PublicAuthUser[] }>('/api/admin/users', {
+            cache: 'no-store',
+            credentials: 'include',
+            headers,
+          });
+
     const [usersRes, sessionsRes] = await Promise.all([
-      safeFetchJson<{ users?: PublicAuthUser[] }>('/api/admin/users', {
-        cache: 'no-store',
-        credentials: 'include',
-        headers,
-      }),
+      usersPromise,
       safeFetchJson<{ sessions?: PublicClassroomSession[] }>('/api/sessions', {
         cache: 'no-store',
         credentials: 'include',
@@ -62,7 +107,7 @@ export default function AdminDashboardPage() {
       }),
     ]);
     if (usersRes.ok && Array.isArray(usersRes.data?.users)) {
-      setManagedUsers(usersRes.data.users);
+      setManagedUsers(mergeAndCacheAdminDirectory(usersRes.data.users));
     }
     if (sessionsRes.ok && Array.isArray(sessionsRes.data?.sessions)) {
       setServerSessions(sessionsRes.data.sessions);
@@ -74,13 +119,23 @@ export default function AdminDashboardPage() {
     if (!authReady) return;
     let active = true;
     const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
+    const cachedTeachers = readCachedAdminDirectory().filter((u) => u.role === 'teacher');
     void (async () => {
+      const usersPromise =
+        cachedTeachers.length > 0
+          ? safeFetchJson<{ users?: PublicAuthUser[] }>('/api/admin/users', {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json', ...headers },
+              body: JSON.stringify({ entries: cachedTeachers }),
+            })
+          : safeFetchJson<{ users?: PublicAuthUser[] }>('/api/admin/users', {
+              cache: 'no-store',
+              credentials: 'include',
+              headers,
+            });
       const [usersRes, sessionsRes] = await Promise.all([
-        safeFetchJson<{ users?: PublicAuthUser[] }>('/api/admin/users', {
-          cache: 'no-store',
-          credentials: 'include',
-          headers,
-        }),
+        usersPromise,
         safeFetchJson<{ sessions?: PublicClassroomSession[] }>('/api/sessions', {
           cache: 'no-store',
           credentials: 'include',
@@ -89,7 +144,7 @@ export default function AdminDashboardPage() {
       ]);
       if (!active) return;
       if (usersRes.ok && Array.isArray(usersRes.data?.users)) {
-        setManagedUsers(usersRes.data.users);
+        setManagedUsers(mergeAndCacheAdminDirectory(usersRes.data.users));
       }
       if (sessionsRes.ok && Array.isArray(sessionsRes.data?.sessions)) {
         setServerSessions(sessionsRes.data.sessions);
@@ -155,10 +210,7 @@ export default function AdminDashboardPage() {
         return;
       }
 
-      // Sync to Firebase Auth via isolated secondary app (never signs out Admin)
-      await createFacultyFirebaseAccount(cleanEmail, facultyPassword, cleanName).catch(() => {});
-
-      setManagedUsers((prev) => [data.faculty!, ...prev]);
+      setManagedUsers((prev) => mergeAndCacheAdminDirectory([data.faculty!, ...prev]));
       setFormSuccess(
         `Faculty account created for ${cleanName} (${cleanEmail}). They can now sign in and update their password anytime.`
       );
@@ -169,6 +221,28 @@ export default function AdminDashboardPage() {
       setFormError('Unable to create faculty account right now.');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handlePromoteToFaculty = async (stu: PublicAuthUser) => {
+    const { ok, data } = await safeFetchJson<{ user?: PublicAuthUser }>('/api/admin/faculty', {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
+      body: JSON.stringify({
+        userId: stu.id,
+        action: 'set_role',
+        role: 'teacher',
+      }),
+    });
+    if (ok && data?.user) {
+      setManagedUsers((prev) =>
+        mergeAndCacheAdminDirectory(prev.map((u) => (u.id === stu.id ? data.user! : u)))
+      );
+      setFormSuccess(`${stu.name} (${stu.email}) switched to Faculty role.`);
     }
   };
 
@@ -485,6 +559,9 @@ export default function AdminDashboardPage() {
                     <th className="px-4 py-3 font-label text-xs font-medium text-on-surface-variant">
                       Status
                     </th>
+                    <th className="px-4 py-3 font-label text-xs font-medium text-on-surface-variant text-right">
+                      Role
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-outline-variant">
@@ -507,6 +584,15 @@ export default function AdminDashboardPage() {
                         >
                           {stu.status}
                         </span>
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => void handlePromoteToFaculty(stu)}
+                          className="font-label text-xs font-medium text-primary hover:underline"
+                        >
+                          Make Faculty
+                        </button>
                       </td>
                     </tr>
                   ))}

@@ -7,6 +7,24 @@ export async function POST(req: NextRequest) {
   try {
     const authToken = extractAuthTokenFromRequest(req);
     const actor = verifySessionToken(authToken);
+    if (!actor) {
+      return NextResponse.json(
+        {
+          code: 'AUTH_REQUIRED',
+          error: 'Please sign in with your Student account before joining an examination.',
+        },
+        { status: 401 }
+      );
+    }
+    if (actor.role !== 'student') {
+      return NextResponse.json(
+        {
+          code: 'STUDENT_ONLY',
+          error: 'Only Student accounts can join and attempt examinations.',
+        },
+        { status: 403 }
+      );
+    }
 
     const body = (await req.json()) as {
       token?: string;
@@ -25,14 +43,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const resolvedStudentId =
-      actor?.role === 'student' ? actor.id : body.studentId?.trim() || 'stu-1';
-    const resolvedStudentName =
-      actor?.role === 'student' ? actor.name : body.studentName?.trim() || 'Student Candidate';
-    const resolvedRollNo =
-      actor?.role === 'student' && actor.registrationNumber
-        ? actor.registrationNumber
-        : body.rollNo?.trim() || 'CGU-STUDENT';
+    const resolvedStudentId = actor.id;
+    const resolvedStudentName = actor.name;
+    const resolvedRollNo = actor.registrationNumber || body.rollNo?.trim() || 'CGU-STUDENT';
 
     const forwardedFor = req.headers.get('x-forwarded-for') || 'client';
     const result = joinSessionWithQRToken({

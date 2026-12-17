@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { registerStudentAccount } from '@/lib/auth-backend';
+import { registerStudentAccountPersistent } from '@/lib/auth-backend';
 import { attachSessionCookie } from '@/lib/auth-cookie';
 
 export async function POST(req: NextRequest) {
@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Passwords do not match.' }, { status: 400 });
     }
 
-    const result = registerStudentAccount({
+    const result = await registerStudentAccountPersistent({
       name: typeof body.name === 'string' ? body.name : '',
       email: typeof body.email === 'string' ? body.email : '',
       registrationNumber:
