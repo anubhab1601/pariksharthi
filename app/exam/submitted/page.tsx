@@ -4,6 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import { CheckCircle2 } from 'lucide-react';
 import { usePariksharthi } from '@/lib/pariksharthi-store';
+import { resolveCandidateDisplay } from '@/lib/candidate-label';
 
 export default function SubmissionSuccessfulPage() {
   const { lastSubmissionReceipt, teacherProfile } = usePariksharthi();
@@ -40,7 +41,12 @@ export default function SubmissionSuccessfulPage() {
           <div className="flex items-center justify-between gap-2">
             <span className="font-label text-xs text-on-surface-variant">Candidate</span>
             <span className="font-body text-xs text-on-surface">
-              {lastSubmissionReceipt.candidateName} ({lastSubmissionReceipt.candidateRollNo})
+              {
+                resolveCandidateDisplay(
+                  lastSubmissionReceipt.candidateName,
+                  lastSubmissionReceipt.candidateRollNo
+                ).formatted
+              }
             </span>
           </div>
         </div>

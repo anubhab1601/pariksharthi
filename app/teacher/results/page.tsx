@@ -21,6 +21,7 @@ import { StatusBadge } from '@/components/status-badge';
 import { Examination, PublicClassroomSession, StudentExamResult } from '@/lib/types';
 import { safeFetchJson } from '@/lib/safe-fetch';
 import { parseFlexibleDateMs } from '@/lib/date-sort';
+import { resolveCandidateDisplay } from '@/lib/candidate-label';
 
 const COURSE_OPTIONS = ['B.Tech', 'M.Tech', 'BCA', 'MCA', 'Diploma', 'Pharmacy'] as const;
 const SEMESTER_OPTIONS = ['1', '2', '3', '4', '5', '6', '7', '8'] as const;
@@ -106,7 +107,7 @@ function ResultsAnalyticsContent() {
     const loadSessions = async () => {
       const listRes = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>(
         '/api/sessions',
-        { cache: 'no-store', headers }
+        { cache: 'no-store', credentials: 'include', headers }
       );
       if (!active || !listRes.ok) return;
       setSessions(listRes.data?.sessions ?? []);
@@ -208,10 +209,11 @@ function ResultsAnalyticsContent() {
   useEffect(() => {
     if (!matchedSession?.id) return;
     let active = true;
+    const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
     const loadDetails = async () => {
       const res = await safeFetchJson<{ results?: StudentExamResult[] }>(
         `/api/sessions/${matchedSession.id}`,
-        { cache: 'no-store' }
+        { cache: 'no-store', credentials: 'include', headers }
       );
       if (active && res.ok) {
         setLiveResults(res.data?.results ?? []);
@@ -221,7 +223,7 @@ function ResultsAnalyticsContent() {
     return () => {
       active = false;
     };
-  }, [matchedSession?.id]);
+  }, [matchedSession?.id, authToken]);
 
   const displayedResults = useMemo(() => {
     if (!selectedEntry) return [];
@@ -278,15 +280,18 @@ function ResultsAnalyticsContent() {
   const handleExportCsv = () => {
     if (!selectedEntry) return;
     const header = ['Student', 'Roll Number', 'Score', 'Total', 'Percentage', 'Status', 'Receipt ID'];
-    const rows = displayedResults.map((r) => [
-      `"${r.studentName}"`,
-      r.rollNo,
-      String(r.obtainedMarks),
-      String(r.totalMarks),
-      `${r.percentage}%`,
-      r.passed ? 'Pass' : 'Fail',
-      r.receiptId,
-    ]);
+    const rows = displayedResults.map((r) => {
+      const cand = resolveCandidateDisplay(r.studentName, r.rollNo);
+      return [
+        `"${cand.displayName.replace(/"/g, '""')}"`,
+        cand.regNo || r.rollNo,
+        String(r.obtainedMarks),
+        String(r.totalMarks),
+        `${r.percentage}%`,
+        r.passed ? 'Pass' : 'Fail',
+        r.receiptId,
+      ];
+    });
     const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -330,6 +335,7 @@ function ResultsAnalyticsContent() {
             `/api/sessions/${matchedSession.id}`,
             {
               method: 'PATCH',
+              credentials: 'include',
               headers: {
                 'Content-Type': 'application/json',
                 ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -366,6 +372,7 @@ function ResultsAnalyticsContent() {
         `/api/sessions/${matchedSession.id}`,
         {
           method: 'PATCH',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
             ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -392,7 +399,11 @@ function ResultsAnalyticsContent() {
         `/api/sessions/${matchedSession.id}`,
         {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
           body: JSON.stringify({ autoReleaseResultsOnEnd: checked }),
         }
       );
@@ -597,10 +608,10 @@ function ResultsAnalyticsContent() {
                   {displayedResults.map((r) => (
                     <tr key={r.id} className="hover:bg-surface-container-low/50 transition-colors">
                       <td className="px-5 py-3.5 font-body text-sm font-medium text-on-surface">
-                        {r.studentName}
+                        {resolveCandidateDisplay(r.studentName, r.rollNo).displayName}
                       </td>
                       <td className="px-4 py-3.5 font-mono text-xs text-on-surface-variant tabular-nums">
-                        {r.rollNo}
+                        {resolveCandidateDisplay(r.studentName, r.rollNo).regNo || r.rollNo}
                       </td>
                       <td className="px-4 py-3.5 font-body text-sm text-on-surface text-right tabular-nums">
                         {r.obtainedMarks} / {r.totalMarks}
@@ -667,7 +678,12 @@ function ResultsAnalyticsContent() {
               <p className="font-body text-xs text-on-surface-variant">
                 Candidate:{' '}
                 <strong className="text-on-surface">
-                  {releaseGateStudent.studentName} ({releaseGateStudent.rollNo})
+                  {
+                    resolveCandidateDisplay(
+                      releaseGateStudent.studentName,
+                      releaseGateStudent.rollNo
+                    ).formatted
+                  }
                 </strong>
                 . Releasing results makes question-by-question responses and scores visible.
               </p>

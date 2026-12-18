@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { authenticateUserPersistent } from '@/lib/auth-backend';
 import { attachSessionCookie } from '@/lib/auth-cookie';
+import { syncStudentIdentityInExamBackend } from '@/lib/exam-backend';
+import { isNamePlaceholderOrRegNo } from '@/lib/candidate-label';
 
 export async function POST(req: NextRequest) {
   try {
@@ -19,6 +21,21 @@ export async function POST(req: NextRequest) {
         { error: result.error ?? 'Invalid email address or password.' },
         { status: result.status ?? 401 }
       );
+    }
+
+    if (
+      result.user.role === 'student' &&
+      !isNamePlaceholderOrRegNo(
+        result.user.name,
+        result.user.registrationNumber,
+        result.user.email
+      )
+    ) {
+      syncStudentIdentityInExamBackend({
+        studentId: result.user.id,
+        studentName: result.user.name,
+        rollNo: result.user.registrationNumber,
+      });
     }
 
     const res = NextResponse.json({ user: result.user, token: result.token });

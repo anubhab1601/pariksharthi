@@ -17,12 +17,13 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const effectiveRollNo = actor.registrationNumber || '';
-    if (!effectiveRollNo) {
-      return NextResponse.json({ history: [] });
-    }
-
-    const history = listStudentAttemptHistory(effectiveRollNo);
+    const queryRoll = req.nextUrl.searchParams.get('rollNo')?.trim() || undefined;
+    const history = listStudentAttemptHistory({
+      studentId: actor.id,
+      rollNo: actor.registrationNumber || queryRoll,
+      email: actor.email,
+      fallbackRollNos: queryRoll ? [queryRoll] : undefined,
+    });
     return NextResponse.json({ history });
   } catch {
     return NextResponse.json(

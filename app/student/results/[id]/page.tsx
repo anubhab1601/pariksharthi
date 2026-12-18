@@ -1,19 +1,56 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, Loader2 } from 'lucide-react';
 import { usePariksharthi } from '@/lib/pariksharthi-store';
+import { useFirebase } from '@/components/firebase-provider';
 import { AnimatedProgressBar } from '@/components/animated-progress-bar';
+import { StudentPublishedResultItem } from '@/lib/types';
+import { safeFetchJson } from '@/lib/safe-fetch';
 
 export default function StudentResultReviewPage() {
   const params = useParams<{ id: string }>();
-  const { studentPublishedResults } = usePariksharthi();
+  const { studentPublishedResults, studentProfile } = usePariksharthi();
+  const { authReady, authToken } = useFirebase();
+  const [liveResults, setLiveResults] = useState<StudentPublishedResultItem[]>([]);
+  const [loading, setLoading] = useState(true);
 
+  useEffect(() => {
+    if (!authReady) return;
+    let active = true;
+    const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
+    const qs = studentProfile.rollNo
+      ? `?rollNo=${encodeURIComponent(studentProfile.rollNo)}`
+      : '';
+    void safeFetchJson<{ results?: StudentPublishedResultItem[] }>(
+      `/api/student/results${qs}`,
+      { cache: 'no-store', credentials: 'include', headers }
+    ).then((res) => {
+      if (!active) return;
+      if (res.ok && res.data?.results) {
+        setLiveResults(res.data.results);
+      }
+      setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [authReady, authToken, studentProfile.rollNo]);
+
+  const allResults = [...liveResults, ...studentPublishedResults];
   const result =
-    studentPublishedResults.find((r) => r.id === params.id || r.examId === params.id) ??
-    studentPublishedResults[0];
+    allResults.find((r) => r.id === params.id || r.examId === params.id) ??
+    allResults[0];
+
+  if (loading && !result) {
+    return (
+      <div className="min-h-screen bg-surface text-on-surface flex items-center justify-center p-8">
+        <Loader2 className="w-6 h-6 animate-spin text-primary" />
+      </div>
+    );
+  }
 
   if (!result) {
     return (

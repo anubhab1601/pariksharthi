@@ -20,13 +20,15 @@ import { useFirebase } from '@/components/firebase-provider';
 import { LiveIndicatorBadge, StatusBadge } from '@/components/status-badge';
 import { LiveSessionStudent, PublicClassroomSession } from '@/lib/types';
 import { safeFetchJson } from '@/lib/safe-fetch';
+import { resolveCandidateDisplay } from '@/lib/candidate-label';
 
 export default function TeacherDashboardPage() {
-  const { examinations, liveStudents: seedLiveStudents, activityFeed, teacherProfile } =
+  const { examinations, activityFeed, teacherProfile } =
     usePariksharthi();
   const { authToken } = useFirebase();
 
   const [sessions, setSessions] = useState<PublicClassroomSession[]>([]);
+  const [sessionsLoaded, setSessionsLoaded] = useState(false);
   const [liveSessionStudents, setLiveSessionStudents] = useState<LiveSessionStudent[]>([]);
 
   useEffect(() => {
@@ -35,24 +37,36 @@ export default function TeacherDashboardPage() {
     const loadLiveBoard = async () => {
       const listRes = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>(
         '/api/sessions',
-        { cache: 'no-store', headers }
+        { cache: 'no-store', credentials: 'include', headers }
       );
       if (!active || !listRes.ok) return;
       const list = listRes.data?.sessions ?? [];
       setSessions(list);
+      setSessionsLoaded(true);
 
-      const primarySession = list.find((s) => s.status !== 'Closed') ?? list[0];
-      if (primarySession) {
-        const detRes = await safeFetchJson<{ liveStudents?: LiveSessionStudent[] }>(
-          `/api/sessions/${primarySession.id}`,
-          { cache: 'no-store', headers }
-        );
-        if (detRes.ok && active) {
-          setLiveSessionStudents(detRes.data?.liveStudents ?? []);
-        }
-      } else if (active) {
+      const ongoingSessions = list.filter((s) => s.status !== 'Closed');
+      if (ongoingSessions.length === 0) {
         setLiveSessionStudents([]);
+        return;
       }
+
+      const detailResponses = await Promise.all(
+        ongoingSessions.map((sess) =>
+          safeFetchJson<{ liveStudents?: LiveSessionStudent[] }>(
+            `/api/sessions/${sess.id}`,
+            { cache: 'no-store', credentials: 'include', headers }
+          )
+        )
+      );
+      if (!active) return;
+
+      const combined: LiveSessionStudent[] = [];
+      for (const detRes of detailResponses) {
+        if (detRes.ok && detRes.data?.liveStudents) {
+          combined.push(...detRes.data.liveStudents);
+        }
+      }
+      setLiveSessionStudents(combined);
     };
 
     void loadLiveBoard();
@@ -63,17 +77,39 @@ export default function TeacherDashboardPage() {
     };
   }, [authToken]);
 
+  const effectiveExaminations = useMemo(() => {
+    if (!sessionsLoaded || sessions.length === 0) return examinations;
+    const latestByExamId = new Map<string, PublicClassroomSession>();
+    for (const s of sessions) {
+      const prev = latestByExamId.get(s.examId);
+      if (!prev || s.createdAt > prev.createdAt) {
+        latestByExamId.set(s.examId, s);
+      }
+    }
+    return examinations.map((ex) => {
+      const sess = latestByExamId.get(ex.id);
+      if (!sess) return ex;
+      const nextStatus: typeof ex.status =
+        sess.status === 'Closed' ? 'Completed' : 'Live';
+      return {
+        ...ex,
+        status: nextStatus,
+        resultsPublished: sess.resultsPublished,
+      };
+    });
+  }, [examinations, sessions, sessionsLoaded]);
+
   const liveExams = useMemo(
-    () => examinations.filter((e) => e.status === 'Live'),
-    [examinations]
+    () => effectiveExaminations.filter((e) => e.status === 'Live'),
+    [effectiveExaminations]
   );
   const scheduledExams = useMemo(
-    () => examinations.filter((e) => e.status === 'Scheduled'),
-    [examinations]
+    () => effectiveExaminations.filter((e) => e.status === 'Scheduled'),
+    [effectiveExaminations]
   );
-  const primaryLiveExam = liveExams[0] ?? examinations[0];
+  const primaryLiveExam = liveExams[0] ?? effectiveExaminations[0];
 
-  const activeRoster = liveSessionStudents.length > 0 ? liveSessionStudents : seedLiveStudents;
+  const activeRoster = liveSessionStudents;
   const flaggedStudents = useMemo(
     () =>
       activeRoster.filter(
@@ -142,7 +178,7 @@ export default function TeacherDashboardPage() {
                   .slice(0, 3)
                   .map(
                     (s) =>
-                      `${s.name} (${s.violationsCount} warning${s.violationsCount === 1 ? '' : 's'})`
+                      `${resolveCandidateDisplay(s.name, s.rollNo).formatted} (${s.violationsCount} warning${s.violationsCount === 1 ? '' : 's'})`
                   )
                   .join(' · ')}
               </p>
@@ -233,7 +269,7 @@ export default function TeacherDashboardPage() {
           <div>
             <p className="font-label text-xs text-on-surface-variant">Live Exams</p>
             <p className="font-headline text-2xl font-bold text-on-surface tabular-nums mt-0.5">
-              {Math.max(liveExams.length, activeSessionsCount)}
+              {sessionsLoaded ? activeSessionsCount : liveExams.length}
             </p>
           </div>
           <Radio className="w-5 h-5 text-success shrink-0" aria-hidden="true" />
@@ -288,12 +324,12 @@ export default function TeacherDashboardPage() {
               href="/teacher/examinations"
               className="font-label text-xs font-medium text-primary hover:underline whitespace-nowrap"
             >
-              View all ({examinations.length})
+              View all ({effectiveExaminations.length})
             </Link>
           </div>
 
           <div className="divide-y divide-outline-variant">
-            {examinations.slice(0, 6).map((exam) => (
+            {effectiveExaminations.slice(0, 6).map((exam) => (
               <div
                 key={exam.id}
                 className="px-6 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-surface-container-low/40 transition-colors"

@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { joinSessionWithQRToken } from '@/lib/exam-backend';
 import { verifySessionToken } from '@/lib/auth-backend';
 import { extractAuthTokenFromRequest } from '@/lib/auth-cookie';
+import {
+  extractRegNoFromStudentEmail,
+  isGenericRollPlaceholder,
+  isNamePlaceholderOrRegNo,
+} from '@/lib/candidate-label';
 
 export async function POST(req: NextRequest) {
   try {
@@ -44,8 +49,27 @@ export async function POST(req: NextRequest) {
     }
 
     const resolvedStudentId = actor.id;
-    const resolvedStudentName = actor.name;
-    const resolvedRollNo = actor.registrationNumber || body.rollNo?.trim() || 'CGU-STUDENT';
+    const emailRegNo = extractRegNoFromStudentEmail(actor.email);
+    const bodyRollNo = body.rollNo?.trim() || '';
+    const resolvedRollNo =
+      (actor.registrationNumber && !isGenericRollPlaceholder(actor.registrationNumber)
+        ? actor.registrationNumber
+        : '') ||
+      emailRegNo ||
+      (!isGenericRollPlaceholder(bodyRollNo) ? bodyRollNo : '') ||
+      'CGU-STUDENT';
+
+    const actorNameClean = (actor.name || '').trim();
+    const bodyNameClean = typeof body.studentName === 'string' ? body.studentName.trim() : '';
+    const resolvedStudentName = !isNamePlaceholderOrRegNo(
+      actorNameClean,
+      resolvedRollNo,
+      actor.email
+    )
+      ? actorNameClean
+      : !isNamePlaceholderOrRegNo(bodyNameClean, resolvedRollNo, actor.email)
+        ? bodyNameClean
+        : 'Student';
 
     const forwardedFor = req.headers.get('x-forwarded-for') || 'client';
     const result = joinSessionWithQRToken({

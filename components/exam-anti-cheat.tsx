@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { AntiCheatViolationType } from '@/lib/types';
 import { AnimatedProgressBar } from '@/components/animated-progress-bar';
+import { resolveCandidateDisplay } from '@/lib/candidate-label';
 
 interface FullscreenDocument extends Document {
   webkitFullscreenElement?: Element | null;
@@ -73,7 +74,8 @@ export function StudentWatermark({
   studentName: string;
   rollNo: string;
 }) {
-  const label = `${studentName} · ${rollNo}`;
+  const candidate = resolveCandidateDisplay(studentName, rollNo);
+  const label = candidate.regNo ? `${candidate.displayName} · ${candidate.regNo}` : candidate.displayName;
   return (
     <div
       aria-hidden="true"
@@ -133,7 +135,7 @@ export function FullscreenStartGate({
               {examTitle}
             </h1>
             <p className="font-body text-xs text-on-surface-variant mt-1">
-              Candidate: {studentName} · Roll No: {rollNo}
+              Candidate: {resolveCandidateDisplay(studentName, rollNo).inlineLabel}
             </p>
           </div>
         </div>

@@ -17,6 +17,7 @@ import { StatusBadge } from '@/components/status-badge';
 import { AnimatedProgressBar } from '@/components/animated-progress-bar';
 import { PublicClassroomSession, StudentExamResult } from '@/lib/types';
 import { safeFetchJson } from '@/lib/safe-fetch';
+import { resolveCandidateDisplay } from '@/lib/candidate-label';
 
 interface TeacherResultDetailResponse {
   found?: boolean;
@@ -278,6 +279,7 @@ function IndividualStudentResultContent() {
       `/api/teacher/results/${encodeURIComponent(params.studentId)}${queryStr}`,
       {
         cache: 'no-store',
+        credentials: 'include',
         headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
       }
     );
@@ -350,6 +352,7 @@ function IndividualStudentResultContent() {
           `/api/sessions/${targetSessionId}`,
           {
             method: 'PATCH',
+            credentials: 'include',
             headers: {
               'Content-Type': 'application/json',
               ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -375,6 +378,7 @@ function IndividualStudentResultContent() {
         `/api/teacher/results/${encodeURIComponent(resultId)}`,
         {
           method: 'PATCH',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
             ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -449,8 +453,7 @@ function IndividualStudentResultContent() {
             <br />
             Candidate:{' '}
             <strong className="text-on-surface">
-              {candidateName}
-              {candidateRoll ? ` (${candidateRoll})` : ''}
+              {resolveCandidateDisplay(candidateName, candidateRoll).formatted}
             </strong>
           </p>
 
@@ -534,7 +537,10 @@ function IndividualStudentResultContent() {
               {displaySubject ? ` · ${displaySubject}` : ''}
             </p>
             <h1 className="font-headline text-3xl font-bold text-on-surface mt-1">
-              {activeResult.studentName} · {activeResult.rollNo}
+              {(() => {
+                const cand = resolveCandidateDisplay(activeResult.studentName, activeResult.rollNo);
+                return cand.regNo ? `${cand.displayName} · ${cand.regNo}` : cand.displayName;
+              })()}
             </h1>
           </div>
           <StatusBadge

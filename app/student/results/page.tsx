@@ -12,11 +12,12 @@ import { AnimatedProgressBar } from '@/components/animated-progress-bar';
 
 export default function StudentResultsPage() {
   const { studentPublishedResults, studentProfile } = usePariksharthi();
-  const { authToken } = useFirebase();
+  const { authReady, authToken } = useFirebase();
   const [liveResults, setLiveResults] = useState<StudentPublishedResultItem[]>([]);
   const [expandedLiveId, setExpandedLiveId] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!authReady) return;
     let active = true;
     const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
     const loadReleased = async () => {
@@ -25,7 +26,7 @@ export default function StudentResultsPage() {
         : '';
       const res = await safeFetchJson<{ results?: StudentPublishedResultItem[] }>(
         `/api/student/results${qs}`,
-        { cache: 'no-store', headers }
+        { cache: 'no-store', credentials: 'include', headers }
       );
       if (active && res.ok && res.data?.results) {
         setLiveResults(res.data.results);
@@ -45,7 +46,7 @@ export default function StudentResultsPage() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(timer);
     };
-  }, [studentProfile.rollNo, authToken]);
+  }, [authReady, studentProfile.rollNo, authToken]);
 
   const combinedResults = useMemo(() => {
     const existingIds = new Set(liveResults.map((r) => r.id));

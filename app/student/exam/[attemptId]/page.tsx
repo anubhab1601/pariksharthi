@@ -37,6 +37,7 @@ import {
   computeQuestionSecondsLeft,
   computeSynchronizedSecondsLeft,
 } from '@/lib/countdown-sync';
+import { resolveCandidateDisplay } from '@/lib/candidate-label';
 
 type SaveStatus = 'saved' | 'saving' | 'interrupted' | 'reconnecting';
 
@@ -718,7 +719,8 @@ export default function StrictStudentExamPage() {
               {attempt.examTitle}
             </h1>
             <p className="font-body text-xs text-on-surface-variant">
-              {attempt.subjectCode} · {attempt.studentName} ({attempt.rollNo})
+              {attempt.subjectCode} ·{' '}
+              {resolveCandidateDisplay(attempt.studentName, attempt.rollNo).formatted}
             </p>
           </div>
 
@@ -783,11 +785,12 @@ export default function StrictStudentExamPage() {
   }
 
   if (!examStarted) {
+    const candidate = resolveCandidateDisplay(attempt.studentName, attempt.rollNo);
     return (
       <FullscreenStartGate
         examTitle={attempt.examTitle}
-        studentName={attempt.studentName}
-        rollNo={attempt.rollNo}
+        studentName={candidate.displayName}
+        rollNo={candidate.regNo}
         requireFullscreen={attempt.requireFullscreen}
         detectOverlayBlur={attempt.detectOverlayBlur}
         blockCopySelection={attempt.blockCopySelection}
@@ -841,7 +844,7 @@ export default function StrictStudentExamPage() {
                 {attempt.examTitle}
               </p>
               <p className="font-body text-xs text-on-surface-variant truncate">
-                {attempt.studentName} · {attempt.rollNo}
+                {resolveCandidateDisplay(attempt.studentName, attempt.rollNo).inlineLabel}
               </p>
             </div>
           </div>
@@ -1033,8 +1036,8 @@ export default function StrictStudentExamPage() {
         >
           {attempt.showStudentWatermark && (
             <StudentWatermark
-              studentName={attempt.studentName}
-              rollNo={attempt.rollNo}
+              studentName={resolveCandidateDisplay(attempt.studentName, attempt.rollNo).displayName}
+              rollNo={resolveCandidateDisplay(attempt.studentName, attempt.rollNo).regNo}
             />
           )}
 

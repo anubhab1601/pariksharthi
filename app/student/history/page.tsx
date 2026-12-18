@@ -11,10 +11,11 @@ import { parseFlexibleDateMs } from '@/lib/date-sort';
 
 export default function StudentExaminationHistoryPage() {
   const { studentHistory, studentProfile } = usePariksharthi();
-  const { authToken } = useFirebase();
+  const { authReady, authToken } = useFirebase();
   const [liveHistory, setLiveHistory] = useState<StudentHistoryRecord[]>([]);
 
   useEffect(() => {
+    if (!authReady) return;
     let active = true;
     const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
     const loadHistory = async () => {
@@ -23,7 +24,7 @@ export default function StudentExaminationHistoryPage() {
         : '';
       const res = await safeFetchJson<{ history?: StudentHistoryRecord[] }>(
         `/api/student/history${qs}`,
-        { cache: 'no-store', headers }
+        { cache: 'no-store', credentials: 'include', headers }
       );
       if (active && res.ok && res.data?.history) {
         setLiveHistory(res.data.history);
@@ -43,7 +44,7 @@ export default function StudentExaminationHistoryPage() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(timer);
     };
-  }, [studentProfile.rollNo, authToken]);
+  }, [authReady, studentProfile.rollNo, authToken]);
 
   const combinedHistory = useMemo(() => {
     const byKey = new Map<string, StudentHistoryRecord>();

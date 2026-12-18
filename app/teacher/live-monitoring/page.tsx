@@ -31,6 +31,7 @@ import {
 import { safeFetchJson } from '@/lib/safe-fetch';
 import { formatSecondsCompact } from '@/lib/timing';
 import { computeClockOffsetMs, computeSynchronizedSecondsLeft } from '@/lib/countdown-sync';
+import { resolveCandidateDisplay } from '@/lib/candidate-label';
 
 type FilterTab = 'all' | 'flagged' | 'in_progress' | 'submitted' | 'disconnected';
 
@@ -109,6 +110,7 @@ export default function LiveMonitoringPage() {
     const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
     const listRes = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>('/api/sessions', {
       cache: 'no-store',
+      credentials: 'include',
       headers,
     });
     if (listRes.ok && listRes.data?.sessions) {
@@ -132,7 +134,11 @@ export default function LiveMonitoringPage() {
         session?: PublicClassroomSession;
         liveStudents?: LiveSessionStudent[];
         activityLogs?: Array<{ id: string; timestamp: number; message: string }>;
-      }>(`/api/sessions/${selectedSessionId}`, { cache: 'no-store', headers });
+      }>(`/api/sessions/${selectedSessionId}`, {
+        cache: 'no-store',
+        credentials: 'include',
+        headers,
+      });
       if (detRes.ok && detRes.data) {
         if (detRes.data.session?.serverNow) {
           setClockOffsetMs(computeClockOffsetMs(detRes.data.session.serverNow, Date.now()));
@@ -252,7 +258,11 @@ export default function LiveMonitoringPage() {
       }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        return s.name.toLowerCase().includes(q) || s.rollNo.toLowerCase().includes(q);
+        const cand = resolveCandidateDisplay(s.name, s.rollNo);
+        return (
+          cand.displayName.toLowerCase().includes(q) ||
+          (cand.regNo || s.rollNo).toLowerCase().includes(q)
+        );
       }
       return true;
     });
@@ -727,6 +737,7 @@ export default function LiveMonitoringPage() {
                     const active = selectedStudent?.studentId === stu.studentId;
                     const maxStrikes = stu.maxTabWarnings ?? 3;
                     const latestEvent = stu.events[0];
+                    const cand = resolveCandidateDisplay(stu.name, stu.rollNo);
                     return (
                       <tr
                         key={stu.studentId}
@@ -737,11 +748,13 @@ export default function LiveMonitoringPage() {
                       >
                         <td className="px-4 py-3.5">
                           <p className="font-body text-sm font-medium text-on-surface">
-                            {stu.name}
+                            {cand.displayName}
                           </p>
-                          <p className="font-mono text-xs text-on-surface-variant tabular-nums">
-                            {stu.rollNo}
-                          </p>
+                          {(cand.regNo || stu.rollNo) && (
+                            <p className="font-mono text-xs text-on-surface-variant tabular-nums">
+                              {cand.regNo || stu.rollNo}
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3.5">
                           {stu.status === 'Waiting' && (
@@ -801,10 +814,12 @@ export default function LiveMonitoringPage() {
               <div className="flex items-start justify-between gap-3 pb-3 border-b border-outline-variant">
                 <div>
                   <h2 className="font-title text-base font-semibold text-on-surface">
-                    {selectedStudent.name}
+                    {resolveCandidateDisplay(selectedStudent.name, selectedStudent.rollNo).displayName}
                   </h2>
                   <p className="font-mono text-xs text-on-surface-variant tabular-nums mt-0.5">
-                    {selectedStudent.rollNo} · {selectedStudent.answeredCount}/
+                    {resolveCandidateDisplay(selectedStudent.name, selectedStudent.rollNo).regNo ||
+                      selectedStudent.rollNo}{' '}
+                    · {selectedStudent.answeredCount}/
                     {selectedStudent.totalQuestions} answered
                   </p>
                 </div>

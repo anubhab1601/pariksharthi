@@ -27,6 +27,7 @@ import {
   isFullscreenSupported,
   requestExamFullscreen,
 } from '@/components/exam-anti-cheat';
+import { resolveCandidateDisplay } from '@/lib/candidate-label';
 
 const STORAGE_EXAM_KEY = 'pariksharthi_student_exam_cs301_v1';
 const MAX_WARNINGS = 3;
@@ -422,7 +423,14 @@ export default function StudentExaminationInterfacePage() {
                 Data Structures and Algorithms — Mid Semester Examination
               </p>
               <p className="font-body text-xs text-on-surface-variant hidden sm:block">
-                Candidate: {studentProfile.fullName} · Roll No: {studentProfile.rollNo}
+                Candidate:{' '}
+                {
+                  resolveCandidateDisplay(
+                    studentProfile.fullName,
+                    studentProfile.rollNo,
+                    studentProfile.email
+                  ).inlineLabel
+                }
               </p>
             </div>
           </div>

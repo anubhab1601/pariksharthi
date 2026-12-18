@@ -11,6 +11,7 @@ import {
   registerStudentAccountPersistent,
   resetAuthStoreForTests,
   signSessionToken,
+  updateAuthenticatedUserProfile,
   verifySessionToken,
 } from './auth-backend';
 
@@ -347,4 +348,175 @@ test('admin set_role and cached faculty sync repair misclassified faculty accoun
   assert.equal(finalLogin.user?.role, 'teacher');
 
   cleanupTestAuthFiles('test-role-repair.json');
+});
+
+test('numeric student email infers registrationNumber without duplicating name, and updateAuthenticatedUserProfile persists changes', async () => {
+  process.env.AUTH_STORE_FILENAME = 'test-profile-inference.json';
+  cleanupTestAuthFiles('test-profile-inference.json');
+  resetAuthStoreForTests();
+
+  const firebaseUsers = new Map<
+    string,
+    { localId: string; email: string; password: string; displayName: string; photoUrl: string }
+  >([
+    [
+      '2401020323@cgu-odisha.ac.in',
+      {
+        localId: 'uid-numeric-student',
+        email: '2401020323@cgu-odisha.ac.in',
+        password: 'StudentPass#123',
+        displayName: '',
+        photoUrl: '',
+      },
+    ],
+  ]);
+
+  const mockFetch = (async (url: string | URL, init?: RequestInit) => {
+    const endpoint = String(url);
+    const body = JSON.parse(String(init?.body || '{}')) as Record<string, string>;
+    if (endpoint.includes('accounts:signInWithPassword')) {
+      const email = body.email.toLowerCase();
+      const u = firebaseUsers.get(email);
+      if (!u || u.password !== body.password) {
+        return new Response(JSON.stringify({ error: { message: 'INVALID_LOGIN_CREDENTIALS' } }), { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({ idToken: `tok-${email}`, localId: u.localId, email: u.email, displayName: u.displayName }),
+        { status: 200 }
+      );
+    }
+    if (endpoint.includes('accounts:lookup')) {
+      const email = String(body.idToken || '').replace(/^tok-/, '');
+      const u = firebaseUsers.get(email);
+      return new Response(
+        JSON.stringify({ users: u ? [{ localId: u.localId, email: u.email, displayName: u.displayName, photoUrl: u.photoUrl }] : [] }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const login = await authenticateUserPersistent(
+      { email: '2401020323@cgu-odisha.ac.in', password: 'StudentPass#123' },
+      { fetchImpl: mockFetch }
+    );
+    assert.ok(login.user && login.token);
+    assert.equal(login.user.role, 'student');
+    assert.equal(login.user.registrationNumber, '2401020323');
+    assert.equal(login.user.name, 'Student');
+
+    const updated = updateAuthenticatedUserProfile({
+      actor: login.user,
+      name: 'Priyanshu Mahapatra',
+      registrationNumber: '2401020323',
+      department: 'B.Tech CSE',
+    });
+    assert.ok(updated.user && updated.token);
+    assert.equal(updated.user.name, 'Priyanshu Mahapatra');
+    assert.equal(updated.user.registrationNumber, '2401020323');
+    assert.equal(updated.user.department, 'B.Tech CSE');
+
+    const verified = verifySessionToken(updated.token);
+    assert.ok(verified);
+    assert.equal(verified.name, 'Priyanshu Mahapatra');
+    assert.equal(verified.registrationNumber, '2401020323');
+  } finally {
+    resetAuthStoreForTests();
+    cleanupTestAuthFiles('test-profile-inference.json');
+    delete process.env.AUTH_STORE_FILENAME;
+  }
+});
+
+test('authenticateUserPersistent recovers real student displayName from Firebase Auth when local record has regNo as name', async () => {
+  process.env.AUTH_STORE_FILENAME = 'test-firebase-name-recover.json';
+  cleanupTestAuthFiles('test-firebase-name-recover.json');
+  resetAuthStoreForTests();
+
+  const firebaseUsers = new Map<
+    string,
+    { localId: string; email: string; password: string; displayName: string; photoUrl: string }
+  >();
+
+  const mockFetch = (async (url: string | URL, init?: RequestInit) => {
+    const endpoint = String(url);
+    const body = JSON.parse(String(init?.body || '{}')) as Record<string, string>;
+
+    if (endpoint.includes('accounts:signUp')) {
+      const email = body.email.toLowerCase();
+      const localId = `uid-recover-${firebaseUsers.size + 1}`;
+      firebaseUsers.set(email, {
+        localId,
+        email,
+        password: body.password,
+        displayName: '',
+        photoUrl: '',
+      });
+      return new Response(JSON.stringify({ idToken: `tok-${email}`, localId, email }), { status: 200 });
+    }
+    if (endpoint.includes('accounts:update')) {
+      const email = String(body.idToken || '').replace(/^tok-/, '');
+      const u = firebaseUsers.get(email);
+      if (!u) return new Response(JSON.stringify({ error: { message: 'INVALID_ID_TOKEN' } }), { status: 400 });
+      if (body.displayName) u.displayName = body.displayName;
+      if (body.photoUrl) u.photoUrl = body.photoUrl;
+      return new Response(JSON.stringify({ localId: u.localId, email: u.email }), { status: 200 });
+    }
+    if (endpoint.includes('accounts:signInWithPassword')) {
+      const email = body.email.toLowerCase();
+      const u = firebaseUsers.get(email);
+      if (!u || u.password !== body.password) {
+        return new Response(JSON.stringify({ error: { message: 'INVALID_LOGIN_CREDENTIALS' } }), { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({ idToken: `tok-${email}`, localId: u.localId, email: u.email, displayName: u.displayName }),
+        { status: 200 }
+      );
+    }
+    if (endpoint.includes('accounts:lookup')) {
+      const email = String(body.idToken || '').replace(/^tok-/, '');
+      const u = firebaseUsers.get(email);
+      return new Response(
+        JSON.stringify({
+          users: u ? [{ localId: u.localId, email: u.email, displayName: u.displayName, photoUrl: u.photoUrl }] : [],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    // Student registered initially with regNo in name field
+    const reg = await registerStudentAccountPersistent(
+      {
+        name: '2401020323',
+        email: '2401020323@cgu-odisha.ac.in',
+        registrationNumber: '2401020323',
+        password: 'RecoverPass#1',
+      },
+      { fetchImpl: mockFetch }
+    );
+    assert.equal(reg.user?.name, 'Student');
+
+    // Simulate real displayName present in Firebase Auth (e.g. updated via Firebase client or another session)
+    const fb = firebaseUsers.get('2401020323@cgu-odisha.ac.in');
+    assert.ok(fb);
+    fb.displayName = 'Rohan Das';
+
+    const recovered = await authenticateUserPersistent(
+      { email: '2401020323@cgu-odisha.ac.in', password: 'RecoverPass#1' },
+      { fetchImpl: mockFetch }
+    );
+    assert.equal(recovered.user?.name, 'Rohan Das');
+    assert.equal(recovered.user?.registrationNumber, '2401020323');
+
+    const { findStudentIdentityFromAccount } = await import('./auth-backend');
+    const found = findStudentIdentityFromAccount({ rollNo: '2401020323' });
+    assert.deepEqual(found, { name: 'Rohan Das', registrationNumber: '2401020323' });
+  } finally {
+    resetAuthStoreForTests();
+    cleanupTestAuthFiles('test-firebase-name-recover.json');
+    delete process.env.AUTH_STORE_FILENAME;
+  }
 });

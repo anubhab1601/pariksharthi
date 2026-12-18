@@ -9,6 +9,7 @@ import { useFirebase } from '@/components/firebase-provider';
 import { StatusBadge } from '@/components/status-badge';
 import { PublicClassroomSession, StudentExamResult } from '@/lib/types';
 import { safeFetchJson } from '@/lib/safe-fetch';
+import { resolveCandidateDisplay } from '@/lib/candidate-label';
 
 export default function ExamResultsPage() {
   const params = useParams<{ id: string }>();
@@ -21,7 +22,8 @@ export default function ExamResultsPage() {
   } = usePariksharthi();
   const { authToken } = useFirebase();
 
-  const exam = examinations.find((e) => e.id === params.id) ?? examinations[0];
+  const exam = examinations.find((e) => e.id === params.id);
+  const targetExamId = exam?.id ?? params.id;
 
   const [session, setSession] = useState<PublicClassroomSession | null>(null);
   const [liveResults, setLiveResults] = useState<StudentExamResult[]>([]);
@@ -35,21 +37,21 @@ export default function ExamResultsPage() {
   const [releasingFromGate, setReleasingFromGate] = useState<boolean>(false);
 
   useEffect(() => {
-    if (!exam) return;
+    if (!targetExamId) return;
     let active = true;
     const authHeaders: HeadersInit = authToken
       ? { Authorization: `Bearer ${authToken}` }
       : {};
     const loadSessionResults = async () => {
-      let targetSessionId = exam.activeSessionId;
+      let targetSessionId = exam?.activeSessionId;
 
       if (!targetSessionId) {
         const listRes = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>(
           '/api/sessions',
-          { cache: 'no-store', headers: authHeaders }
+          { cache: 'no-store', credentials: 'include', headers: authHeaders }
         );
         if (listRes.ok) {
-          targetSessionId = listRes.data?.sessions?.find((s) => s.examId === exam.id)?.id;
+          targetSessionId = listRes.data?.sessions?.find((s) => s.examId === targetExamId)?.id;
         }
       }
       if (!targetSessionId || !active) return;
@@ -57,7 +59,11 @@ export default function ExamResultsPage() {
       const detRes = await safeFetchJson<{
         session?: PublicClassroomSession;
         results?: StudentExamResult[];
-      }>(`/api/sessions/${targetSessionId}`, { cache: 'no-store', headers: authHeaders });
+      }>(`/api/sessions/${targetSessionId}`, {
+        cache: 'no-store',
+        credentials: 'include',
+        headers: authHeaders,
+      });
 
       if (detRes.ok && active && detRes.data) {
         setSession(detRes.data.session ?? null);
@@ -71,12 +77,12 @@ export default function ExamResultsPage() {
       active = false;
       window.clearInterval(timer);
     };
-  }, [exam, authToken]);
+  }, [exam?.activeSessionId, targetExamId, authToken]);
 
   const examResults = useMemo(() => {
     if (liveResults.length > 0) return liveResults;
-    return seedResults.filter((r) => r.examId === exam?.id);
-  }, [liveResults, seedResults, exam?.id]);
+    return seedResults.filter((r) => r.examId === targetExamId);
+  }, [liveResults, seedResults, targetExamId]);
 
   const stats = useMemo(() => {
     if (examResults.length === 0) {
@@ -102,14 +108,17 @@ export default function ExamResultsPage() {
   };
 
   const handleReleaseToggle = async () => {
-    if (!exam) return;
+    if (!targetExamId && !session?.id) return;
     const nextPublished = !isPublished;
-    togglePublishResults(exam.id);
+    if (exam) {
+      togglePublishResults(exam.id);
+    }
     if (session?.id) {
       const res = await safeFetchJson<{ session?: PublicClassroomSession }>(
         `/api/sessions/${session.id}`,
         {
           method: 'PATCH',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
             ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -132,14 +141,14 @@ export default function ExamResultsPage() {
     if (!isPublished) {
       setReleaseGateStudent({
         resultId: r.id || r.studentId,
-        examId: r.examId || exam?.id || '',
+        examId: r.examId || targetExamId || '',
         studentName: r.studentName,
         rollNo: r.rollNo,
       });
       return;
     }
     const qs = new URLSearchParams();
-    qs.set('examId', r.examId || exam?.id || '');
+    qs.set('examId', r.examId || targetExamId || '');
     if (session?.id) {
       qs.set('sessionId', session.id);
     }
@@ -147,16 +156,19 @@ export default function ExamResultsPage() {
   };
 
   const handleReleaseAndOpenStudent = async () => {
-    if (!exam || !releaseGateStudent || releasingFromGate) return;
+    if ((!targetExamId && !session?.id) || !releaseGateStudent || releasingFromGate) return;
     setReleasingFromGate(true);
     try {
       if (!isPublished) {
-        togglePublishResults(exam.id);
+        if (exam) {
+          togglePublishResults(exam.id);
+        }
         if (session?.id) {
           const res = await safeFetchJson<{ session?: PublicClassroomSession }>(
             `/api/sessions/${session.id}`,
             {
               method: 'PATCH',
+              credentials: 'include',
               headers: {
                 'Content-Type': 'application/json',
                 ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -183,13 +195,16 @@ export default function ExamResultsPage() {
   };
 
   const handleAutoReleaseChange = async (checked: boolean) => {
-    if (!exam) return;
-    setAutoReleaseResults(exam.id, checked);
+    if (!targetExamId && !session?.id) return;
+    if (exam) {
+      setAutoReleaseResults(exam.id, checked);
+    }
     if (session?.id) {
       const res = await safeFetchJson<{ session?: PublicClassroomSession }>(
         `/api/sessions/${session.id}`,
         {
           method: 'PATCH',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
             ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -210,15 +225,18 @@ export default function ExamResultsPage() {
 
   const handleExportCsv = () => {
     const header = ['Student', 'Roll Number', 'Score', 'Total', 'Percentage', 'Status', 'Receipt ID'];
-    const rows = examResults.map((r) => [
-      `"${r.studentName}"`,
-      r.rollNo,
-      String(r.obtainedMarks),
-      String(r.totalMarks),
-      `${r.percentage}%`,
-      r.passed ? 'Pass' : 'Fail',
-      r.receiptId,
-    ]);
+    const rows = examResults.map((r) => {
+      const cand = resolveCandidateDisplay(r.studentName, r.rollNo);
+      return [
+        `"${cand.displayName.replace(/"/g, '""')}"`,
+        cand.regNo || r.rollNo,
+        String(r.obtainedMarks),
+        String(r.totalMarks),
+        `${r.percentage}%`,
+        r.passed ? 'Pass' : 'Fail',
+        r.receiptId,
+      ];
+    });
     const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -233,7 +251,7 @@ export default function ExamResultsPage() {
     <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto flex flex-col gap-6">
       <div>
         <Link
-          href={`/teacher/examinations/${exam?.id ?? ''}`}
+          href={`/teacher/examinations/${targetExamId}`}
           className="inline-flex items-center gap-1.5 text-xs font-medium text-on-surface-variant hover:text-on-surface mb-3"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
@@ -243,15 +261,16 @@ export default function ExamResultsPage() {
         <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
             <p className="font-label text-xs text-on-surface-variant">
-              {exam?.subject ?? 'Examination'} · {exam?.courseClass ?? ''}
+              {exam?.subject ?? session?.subject ?? 'Examination'} ·{' '}
+              {exam?.courseClass ?? session?.courseClass ?? ''}
             </p>
             <h1 className="font-headline text-3xl font-bold text-on-surface mt-1">
-              {exam?.title ?? 'Examination Results'}
+              {exam?.title ?? session?.examTitle ?? 'Examination Results'}
             </h1>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <Link
-              href={`/teacher/examinations/${exam?.id ?? ''}/display`}
+              href={`/teacher/examinations/${targetExamId}/display`}
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded bg-surface-container-lowest border border-outline-variant font-label text-sm font-medium text-on-surface hover:bg-surface-container-low"
             >
               <QrCode className="w-4 h-4" />
@@ -315,7 +334,7 @@ export default function ExamResultsPage() {
         <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
           <p className="font-label text-xs text-on-surface-variant">Average Score</p>
           <p className="font-headline text-2xl font-bold text-primary tabular-nums mt-1">
-            {stats.avg} / {exam?.totalMarks ?? 50}
+            {stats.avg} / {exam?.totalMarks ?? session?.totalMarks ?? 50}
           </p>
         </div>
         <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
@@ -374,10 +393,10 @@ export default function ExamResultsPage() {
                 {examResults.map((r) => (
                   <tr key={r.id} className="hover:bg-surface-container-low/50">
                     <td className="px-5 py-3.5 font-body text-sm font-medium text-on-surface">
-                      {r.studentName}
+                      {resolveCandidateDisplay(r.studentName, r.rollNo).displayName}
                     </td>
                     <td className="px-4 py-3.5 font-mono text-xs text-on-surface-variant tabular-nums">
-                      {r.rollNo}
+                      {resolveCandidateDisplay(r.studentName, r.rollNo).regNo || r.rollNo}
                     </td>
                     <td className="px-4 py-3.5 font-body text-sm text-on-surface text-right tabular-nums">
                       {r.obtainedMarks} / {r.totalMarks}
@@ -447,7 +466,7 @@ export default function ExamResultsPage() {
             <p className="font-body text-xs text-on-surface-variant">
               Candidate:{' '}
               <strong className="text-on-surface">
-                {releaseGateStudent.studentName} ({releaseGateStudent.rollNo})
+                {resolveCandidateDisplay(releaseGateStudent.studentName, releaseGateStudent.rollNo).formatted}
               </strong>
               . Release results to view detailed student answers and explanations.
             </p>

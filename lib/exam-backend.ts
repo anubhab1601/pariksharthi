@@ -4,6 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveQuestionTimings } from './timing';
 import {
+  extractRegNoFromStudentEmail,
+  isGenericRollPlaceholder,
+  isNamePlaceholderOrRegNo,
+  resolveCandidateDisplay,
+} from './candidate-label';
+import { findStudentIdentityFromAccount } from './auth-backend';
+import {
   AntiCheatViolationType,
   ClassroomSessionStatus,
   Examination,
@@ -351,6 +358,12 @@ function evaluateSessionAutoRelease(
   if (durationElapsed || allSubmittedAndClosed) {
     session.exam = { ...session.exam, resultsPublished: true };
     state.exams.set(session.exam.id, session.exam);
+    for (const aId of session.attemptIds) {
+      const attempt = state.attempts.get(aId);
+      if (attempt?.result) {
+        attempt.result.resultsPublished = true;
+      }
+    }
     session.activityLogs.unshift({
       id: `log-autorel-${now}-${session.id}`,
       timestamp: now,
@@ -445,6 +458,29 @@ function toPublicSession(session: StoredClassroomSession): PublicClassroomSessio
   };
 }
 
+function resolveAttemptIdentity(attempt: {
+  studentId?: string;
+  studentName?: string;
+  rollNo?: string;
+}) {
+  let rawName = attempt.studentName;
+  let rawRoll = attempt.rollNo;
+  if (
+    isNamePlaceholderOrRegNo(rawName, rawRoll) ||
+    isGenericRollPlaceholder(rawRoll)
+  ) {
+    const account = findStudentIdentityFromAccount({
+      studentId: attempt.studentId,
+      rollNo: rawRoll,
+    });
+    if (account?.name) rawName = account.name;
+    if (account?.registrationNumber && (!rawRoll || isGenericRollPlaceholder(rawRoll))) {
+      rawRoll = account.registrationNumber;
+    }
+  }
+  return resolveCandidateDisplay(rawName, rawRoll);
+}
+
 export function listClassroomSessions(options?: {
   teacherEmail?: string;
   includeAll?: boolean;
@@ -487,12 +523,14 @@ export function getClassroomSessionDetails(sessionId: string): {
     ).length;
 
     const liveStatus = getAttemptLiveStatus(attempt, now);
+    const identity = resolveAttemptIdentity(attempt);
+    const resolvedRoll = identity.regNo || attempt.rollNo;
 
     liveStudents.push({
       studentId: attempt.studentId,
       attemptId: attempt.id,
-      name: attempt.studentName,
-      rollNo: attempt.rollNo,
+      name: identity.displayName,
+      rollNo: resolvedRoll,
       status: liveStatus,
       lastActivity:
         attempt.status === 'submitted'
@@ -513,6 +551,8 @@ export function getClassroomSessionDetails(sessionId: string): {
     if (attempt.result) {
       results.push({
         ...attempt.result,
+        studentName: identity.displayName,
+        rollNo: resolvedRoll,
         examTitle: attempt.examTitle || session.exam.title,
         subject: session.exam.subject,
         subjectCode: session.exam.subjectCode,
@@ -846,6 +886,12 @@ export function toggleSessionResultsPublished(
   if (!session) return null;
   session.exam = { ...session.exam, resultsPublished: published };
   state.exams.set(session.exam.id, session.exam);
+  for (const aId of session.attemptIds) {
+    const attempt = state.attempts.get(aId);
+    if (attempt?.result) {
+      attempt.result.resultsPublished = published;
+    }
+  }
   session.activityLogs.unshift({
     id: `log-pub-${Date.now()}-${session.id}`,
     timestamp: Date.now(),
@@ -871,28 +917,115 @@ export function updateSessionAutoRelease(
   return toPublicSession(session);
 }
 
+export interface StudentLookupQuery {
+  studentId?: string;
+  rollNo?: string;
+  email?: string;
+  fallbackRollNos?: string[];
+}
+
+function buildStudentMatchContext(
+  query?: string | StudentLookupQuery
+): { studentId: string; candidateRolls: Set<string> } {
+  if (!query) {
+    return { studentId: '', candidateRolls: new Set() };
+  }
+  if (typeof query === 'string') {
+    const clean = query.trim().toLowerCase();
+    const candidateRolls = new Set<string>();
+    if (clean && !isGenericRollPlaceholder(clean)) {
+      candidateRolls.add(clean);
+    }
+    return { studentId: '', candidateRolls };
+  }
+
+  const studentId = query.studentId?.trim() ?? '';
+  const candidateRolls = new Set<string>();
+  const rawRolls = [
+    query.rollNo,
+    extractRegNoFromStudentEmail(query.email),
+    ...(query.fallbackRollNos ?? []),
+  ];
+  for (const r of rawRolls) {
+    const clean = (r ?? '').trim().toLowerCase();
+    if (clean && !isGenericRollPlaceholder(clean)) {
+      candidateRolls.add(clean);
+    }
+  }
+  return { studentId, candidateRolls };
+}
+
+function doesAttemptBelongToStudent(
+  attempt: StoredStudentAttempt,
+  ctx: { studentId: string; candidateRolls: Set<string> }
+): boolean {
+  if (ctx.studentId && attempt.studentId === ctx.studentId) {
+    return true;
+  }
+  const attemptRoll = attempt.rollNo.trim().toLowerCase();
+  if (attemptRoll && !isGenericRollPlaceholder(attemptRoll) && ctx.candidateRolls.has(attemptRoll)) {
+    return true;
+  }
+  return false;
+}
+
+export function syncStudentIdentityInExamBackend(input: {
+  studentId: string;
+  studentName?: string;
+  rollNo?: string;
+}): number {
+  const state = initBackend();
+  const cleanId = input.studentId.trim();
+  const cleanName = input.studentName?.trim();
+  const cleanRoll = input.rollNo?.trim();
+  if (!cleanId || (!cleanName && !cleanRoll)) return 0;
+
+  let updated = 0;
+  for (const attempt of state.attempts.values()) {
+    if (attempt.studentId !== cleanId) continue;
+    if (cleanName) {
+      attempt.studentName = cleanName;
+      if (attempt.receipt) attempt.receipt.candidateName = cleanName;
+      if (attempt.result) attempt.result.studentName = cleanName;
+    }
+    if (cleanRoll) {
+      attempt.rollNo = cleanRoll;
+      if (attempt.receipt) attempt.receipt.candidateRollNo = cleanRoll;
+      if (attempt.result) attempt.result.rollNo = cleanRoll;
+    }
+    updated += 1;
+  }
+  if (updated > 0) {
+    persistBackendState(state);
+  }
+  return updated;
+}
+
 export function listPublishedResultsForStudent(
-  rollNo?: string
+  query?: string | StudentLookupQuery
 ): StudentPublishedResultItem[] {
   const state = initBackend();
   const now = Date.now();
-  const normalizedRoll = rollNo?.trim().toLowerCase() ?? '';
-  if (!normalizedRoll) return [];
+  const matchCtx = buildStudentMatchContext(query);
+  if (!matchCtx.studentId && matchCtx.candidateRolls.size === 0) return [];
   const publishedItems: StudentPublishedResultItem[] = [];
+  const seenAttemptIds = new Set<string>();
 
   for (const session of state.sessions.values()) {
     evaluateSessionAutoRelease(session, now);
     if (!session.exam.resultsPublished) continue;
 
     for (const aId of session.attemptIds) {
+      if (seenAttemptIds.has(aId)) continue;
       const attempt = state.attempts.get(aId);
       if (!attempt) continue;
       syncAttemptTimersInternal(attempt, session, now);
       if (attempt.status !== 'submitted' || !attempt.result) continue;
 
-      if (attempt.rollNo.trim().toLowerCase() !== normalizedRoll) {
+      if (!doesAttemptBelongToStudent(attempt, matchCtx)) {
         continue;
       }
+      seenAttemptIds.add(aId);
 
       const reviews = attempt.orderedQuestions.map((q) => {
         const rev = attempt.result?.questionReviews.find((r) => r.questionId === q.id);
@@ -938,26 +1071,31 @@ export function listPublishedResultsForStudent(
   return publishedItems.sort((a, b) => (b.publishedAtMs ?? 0) - (a.publishedAtMs ?? 0));
 }
 
-export function listStudentAttemptHistory(rollNo?: string): StudentHistoryRecord[] {
+export function listStudentAttemptHistory(
+  query?: string | StudentLookupQuery
+): StudentHistoryRecord[] {
   const state = initBackend();
   const now = Date.now();
-  const normalizedRoll = rollNo?.trim().toLowerCase() ?? '';
-  if (!normalizedRoll) return [];
+  const matchCtx = buildStudentMatchContext(query);
+  if (!matchCtx.studentId && matchCtx.candidateRolls.size === 0) return [];
   const historyItems: StudentHistoryRecord[] = [];
+  const seenAttemptIds = new Set<string>();
 
   for (const session of state.sessions.values()) {
     evaluateSessionAutoRelease(session, now);
-    const resultsPublished = session.exam.resultsPublished;
+    const resultsPublished = Boolean(session.exam.resultsPublished);
 
     for (const aId of session.attemptIds) {
+      if (seenAttemptIds.has(aId)) continue;
       const attempt = state.attempts.get(aId);
       if (!attempt) continue;
       syncAttemptTimersInternal(attempt, session, now);
       if (attempt.status !== 'submitted' || !attempt.result) continue;
 
-      if (attempt.rollNo.trim().toLowerCase() !== normalizedRoll) {
+      if (!doesAttemptBelongToStudent(attempt, matchCtx)) {
         continue;
       }
+      seenAttemptIds.add(aId);
 
       historyItems.push({
         id: `hist-${attempt.id}`,
@@ -1128,12 +1266,15 @@ export function joinSessionWithQRToken(input: {
   record.consumedByStudentId = input.studentId;
 
   // Check for existing attempt by the same student in this session
+  const inputRollNormalized = input.rollNo.trim().toLowerCase();
+  const canMatchByRoll =
+    inputRollNormalized.length > 0 && !isGenericRollPlaceholder(inputRollNormalized);
   for (const existingAttemptId of session.attemptIds) {
     const existing = state.attempts.get(existingAttemptId);
     if (
       existing &&
       (existing.studentId === input.studentId ||
-        existing.rollNo.toLowerCase() === input.rollNo.trim().toLowerCase())
+        (canMatchByRoll && existing.rollNo.trim().toLowerCase() === inputRollNormalized))
     ) {
       if (existing.status === 'submitted') {
         return {
@@ -1243,12 +1384,13 @@ export function joinSessionWithQRToken(input: {
 
   state.attempts.set(attemptId, attempt);
   session.attemptIds.push(attemptId);
+  const joinLabel = resolveAttemptIdentity(attempt).formatted;
   session.activityLogs.unshift({
     id: `log-${now}-${attemptId}`,
     timestamp: now,
     message: isWaitingMode
-      ? `${attempt.studentName} (${attempt.rollNo}) joined the classroom waiting room via QR.`
-      : `${attempt.studentName} (${attempt.rollNo}) authenticated via classroom QR.`,
+      ? `${joinLabel} joined the classroom waiting room via QR.`
+      : `${joinLabel} authenticated via classroom QR.`,
   });
   persistBackendState(state);
 
@@ -1338,13 +1480,16 @@ function finalizeAndGradeAttempt(
     second: '2-digit',
   });
 
+  const submitIdentity = resolveAttemptIdentity(attempt);
+  const submitRoll = submitIdentity.regNo || attempt.rollNo;
+
   attempt.receipt = {
     receiptId,
     examTitle: attempt.examTitle,
     subjectCode: attempt.subjectCode,
     submittedAt,
-    candidateName: attempt.studentName,
-    candidateRollNo: attempt.rollNo,
+    candidateName: submitIdentity.displayName,
+    candidateRollNo: submitRoll,
     answeredCount,
     unansweredCount,
     markedCount: 0,
@@ -1364,8 +1509,8 @@ function finalizeAndGradeAttempt(
     resultsPublished: session?.exam.resultsPublished ?? false,
     reviewerName: session?.teacherName ?? 'Faculty',
     studentId: attempt.studentId,
-    studentName: attempt.studentName,
-    rollNo: attempt.rollNo,
+    studentName: submitIdentity.displayName,
+    rollNo: submitRoll,
     obtainedMarks: clampedScore,
     totalMarks: attempt.totalMarks,
     percentage,
@@ -1380,7 +1525,7 @@ function finalizeAndGradeAttempt(
     session.activityLogs.unshift({
       id: `log-sub-${now}-${attempt.id}`,
       timestamp: now,
-      message: `${attempt.studentName} (${attempt.rollNo}) submitted examination (${answeredCount}/${attempt.orderedQuestions.length} answered).`,
+      message: `${submitIdentity.formatted} submitted examination (${answeredCount}/${attempt.orderedQuestions.length} answered).`,
     });
   }
 }
@@ -1471,10 +1616,15 @@ function toPublicAttempt(attempt: StoredStudentAttempt, now: number): PublicStud
       ? attempt.orderedQuestions[0]?.timeLimitSeconds ?? 60
       : Math.max(0, Math.ceil((attempt.questionDeadline - now) / 1000));
 
+  const publicIdentity = resolveAttemptIdentity(attempt);
+  const publicRoll = publicIdentity.regNo || attempt.rollNo;
+
   // Hide score in receipt until teacher publishes results (integrity rule)
   const sanitizedReceipt = attempt.receipt
     ? {
         ...attempt.receipt,
+        candidateName: publicIdentity.displayName,
+        candidateRollNo: publicRoll,
         score: resultsPublished ? attempt.receipt.score : -1,
       }
     : undefined;
@@ -1486,8 +1636,8 @@ function toPublicAttempt(attempt: StoredStudentAttempt, now: number): PublicStud
     examTitle: attempt.examTitle,
     subjectCode: attempt.subjectCode,
     studentId: attempt.studentId,
-    studentName: attempt.studentName,
-    rollNo: attempt.rollNo,
+    studentName: publicIdentity.displayName,
+    rollNo: publicRoll,
     status: attempt.status,
     sessionStatus: session?.status,
     currentQuestionIndex: attempt.currentQuestionIndex,
@@ -1652,11 +1802,12 @@ export function handleAttemptAction(input: {
       }),
     });
 
+    const warnLabel = resolveAttemptIdentity(attempt).formatted;
     if (session) {
       session.activityLogs.unshift({
         id: `log-warn-${now}-${attempt.id}`,
         timestamp: now,
-        message: `Anti-cheat alert: ${attempt.studentName} (${attempt.rollNo}) ${meta.logVerb} on Q${attempt.currentQuestionIndex + 1} (${attempt.violationsCount}/${attempt.maxTabWarnings} strikes).`,
+        message: `Anti-cheat alert: ${warnLabel} ${meta.logVerb} on Q${attempt.currentQuestionIndex + 1} (${attempt.violationsCount}/${attempt.maxTabWarnings} strikes).`,
       });
     }
 
@@ -1674,7 +1825,7 @@ export function handleAttemptAction(input: {
         session.activityLogs.unshift({
           id: `log-autosub-${now}-${attempt.id}`,
           timestamp: now,
-          message: `Auto-submitted: ${attempt.studentName} (${attempt.rollNo}) exceeded ${attempt.maxTabWarnings} integrity warnings.`,
+          message: `Auto-submitted: ${warnLabel} exceeded ${attempt.maxTabWarnings} integrity warnings.`,
         });
       }
     }
@@ -1762,13 +1913,14 @@ export function performTeacherAttemptAction(input: {
   }
 
   const now = Date.now();
+  const targetLabel = resolveAttemptIdentity(target).formatted;
   if (input.action === 'clear_flags') {
     target.violationsCount = 0;
     target.events = target.events.map((ev) => ({ ...ev, acknowledged: true }));
     session.activityLogs.unshift({
       id: `log-clear-${now}-${target.id}`,
       timestamp: now,
-      message: `Faculty cleared anti-cheat flags for ${target.studentName} (${target.rollNo}).`,
+      message: `Faculty cleared anti-cheat flags for ${targetLabel}.`,
     });
     persistBackendState(state);
     return { ok: true };
@@ -1782,7 +1934,7 @@ export function performTeacherAttemptAction(input: {
     session.activityLogs.unshift({
       id: `log-msg-${now}-${target.id}`,
       timestamp: now,
-      message: `Faculty sent warning to ${target.studentName} (${target.rollNo}).`,
+      message: `Faculty sent warning to ${targetLabel}.`,
     });
     persistBackendState(state);
     return { ok: true };
@@ -1798,7 +1950,7 @@ export function performTeacherAttemptAction(input: {
       session.activityLogs.unshift({
         id: `log-force-${now}-${target.id}`,
         timestamp: now,
-        message: `Faculty force-submitted examination for ${target.studentName} (${target.rollNo}).`,
+        message: `Faculty force-submitted examination for ${targetLabel}.`,
       });
       persistBackendState(state);
     }
@@ -1932,6 +2084,9 @@ export function getTeacherStudentResultDetail(input: {
     return { found: false };
   }
 
+  const detailIdentity = resolveAttemptIdentity(matchedAttempt);
+  const detailRoll = detailIdentity.regNo || matchedAttempt.rollNo;
+
   const published = Boolean(matchedSession.exam.resultsPublished);
   if (!published) {
     return {
@@ -1944,8 +2099,8 @@ export function getTeacherStudentResultDetail(input: {
       subject: matchedSession.exam.subject,
       subjectCode: matchedSession.exam.subjectCode,
       courseClass: matchedSession.exam.courseClass,
-      studentName: matchedAttempt.studentName,
-      rollNo: matchedAttempt.rollNo,
+      studentName: detailIdentity.displayName,
+      rollNo: detailRoll,
     };
   }
 
@@ -1983,10 +2138,12 @@ export function getTeacherStudentResultDetail(input: {
     subject: matchedSession.exam.subject,
     subjectCode: matchedSession.exam.subjectCode,
     courseClass: matchedSession.exam.courseClass,
-    studentName: matchedAttempt.studentName,
-    rollNo: matchedAttempt.rollNo,
+    studentName: detailIdentity.displayName,
+    rollNo: detailRoll,
     result: {
       ...matchedAttempt.result,
+      studentName: detailIdentity.displayName,
+      rollNo: detailRoll,
       examTitle: matchedSession.exam.title,
       subject: matchedSession.exam.subject,
       subjectCode: matchedSession.exam.subjectCode,

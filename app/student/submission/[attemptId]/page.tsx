@@ -7,6 +7,7 @@ import { CheckCircle2, GraduationCap, ArrowRight, Loader2 } from 'lucide-react';
 import { usePariksharthi } from '@/lib/pariksharthi-store';
 import { PublicStudentAttempt } from '@/lib/types';
 import { AnimatedProgressBar } from '@/components/animated-progress-bar';
+import { resolveCandidateDisplay } from '@/lib/candidate-label';
 
 export default function StudentAttemptSubmissionPage() {
   const params = useParams<{ attemptId: string }>();
@@ -117,7 +118,7 @@ export default function StudentAttemptSubmissionPage() {
                 <div>
                   <p className="text-on-surface-variant">Candidate</p>
                   <p className="font-semibold text-on-surface mt-0.5">
-                    {receipt.candidateName} ({receipt.candidateRollNo})
+                    {resolveCandidateDisplay(receipt.candidateName, receipt.candidateRollNo).formatted}
                   </p>
                 </div>
                 <div>

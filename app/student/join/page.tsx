@@ -8,6 +8,10 @@ import { usePariksharthi } from '@/lib/pariksharthi-store';
 import { useFirebase } from '@/components/firebase-provider';
 import { safeFetchJson } from '@/lib/safe-fetch';
 import { PublicStudentAttempt } from '@/lib/types';
+import {
+  isNamePlaceholderOrRegNo,
+  resolveCandidateDisplay,
+} from '@/lib/candidate-label';
 
 function StudentJoinInner() {
   const router = useRouter();
@@ -21,21 +25,30 @@ function StudentJoinInner() {
     token ? null : 'Missing classroom QR token. Please scan the live QR code displayed in class.'
   );
 
+  const resolvedCandidate = resolveCandidateDisplay(
+    !isNamePlaceholderOrRegNo(authUser?.name, authUser?.registrationNumber, authUser?.email)
+      ? authUser?.name
+      : studentProfile.fullName,
+    authUser?.registrationNumber || studentProfile.rollNo,
+    authUser?.email || studentProfile.email
+  );
+
   useEffect(() => {
     if (!token || !authReady) return;
     if (submittedTokenRef.current === token) return;
     submittedTokenRef.current = token;
     let active = true;
 
-    const studentId = authUser?.id || `stu-${studentProfile.rollNo || 'guest'}`;
-    const studentName = authUser?.name || studentProfile.fullName;
-    const rollNo = authUser?.registrationNumber || studentProfile.rollNo;
+    const studentId = authUser?.id || `stu-${resolvedCandidate.regNo || 'guest'}`;
+    const studentName = resolvedCandidate.displayName;
+    const rollNo = resolvedCandidate.regNo || studentProfile.rollNo;
 
     const verifyToken = async () => {
       const result = await safeFetchJson<{ attempt?: PublicStudentAttempt; error?: string }>(
         '/api/sessions/join',
         {
           method: 'POST',
+          credentials: 'include',
           headers: {
             'Content-Type': 'application/json',
             ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -68,10 +81,9 @@ function StudentJoinInner() {
     authReady,
     authToken,
     authUser?.id,
-    authUser?.name,
-    authUser?.registrationNumber,
+    resolvedCandidate.displayName,
+    resolvedCandidate.regNo,
     router,
-    studentProfile.fullName,
     studentProfile.rollNo,
   ]);
 
@@ -91,7 +103,7 @@ function StudentJoinInner() {
             </p>
             <div className="inline-flex items-center gap-1.5 text-xs text-primary font-medium">
               <ShieldCheck className="w-4 h-4" />
-              <span>Candidate: {studentProfile.fullName} ({studentProfile.rollNo})</span>
+              <span>Candidate: {resolvedCandidate.formatted}</span>
             </div>
           </>
         ) : (

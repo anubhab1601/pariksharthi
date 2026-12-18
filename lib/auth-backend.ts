@@ -2,6 +2,10 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import {
+  extractRegNoFromStudentEmail,
+  isNamePlaceholderOrRegNo,
+} from './candidate-label';
 
 export const CGU_EMAIL_DOMAIN = '@cgu-odisha.ac.in';
 export const UNIVERSITY_NAME = 'C. V. Raman Global University';
@@ -307,13 +311,24 @@ function timingSafeCompareStrings(a: string, b: string): boolean {
 }
 
 function toPublicUser(record: AuthUserRecord): PublicAuthUser {
+  const inferredRegNo =
+    record.role === 'student'
+      ? record.registrationNumber?.trim() ||
+        extractRegNoFromStudentEmail(record.email) ||
+        undefined
+      : record.registrationNumber;
+  const resolvedName =
+    record.role === 'student' &&
+    isNamePlaceholderOrRegNo(record.name, inferredRegNo, record.email)
+      ? 'Student'
+      : record.name;
   return {
     id: record.id,
-    name: record.name,
+    name: resolvedName,
     email: record.email,
     role: record.role,
     university: record.university,
-    registrationNumber: record.registrationNumber,
+    registrationNumber: inferredRegNo,
     department: record.department,
     status: record.status,
     createdAt: record.createdAt,
@@ -647,6 +662,12 @@ export function verifySessionToken(token: string | null | undefined): PublicAuth
 
     // Preserve valid HMAC-signed student/faculty sessions across stateless container restarts
     if (parsed.sub && normalizedEmail && (parsed.role === 'teacher' || parsed.role === 'student')) {
+      const fallbackRegNo =
+        parsed.role === 'student'
+          ? parsed.registrationNumber?.trim() ||
+            extractRegNoFromStudentEmail(normalizedEmail) ||
+            undefined
+          : parsed.registrationNumber;
       return {
         id: parsed.sub,
         name: parsed.name || (parsed.role === 'teacher' ? 'Faculty Member' : 'Student'),
@@ -654,7 +675,7 @@ export function verifySessionToken(token: string | null | undefined): PublicAuth
         role: parsed.role,
         university: UNIVERSITY_NAME,
         department: parsed.department || (parsed.role === 'teacher' ? 'Computer Science' : 'B.Tech'),
-        registrationNumber: parsed.registrationNumber,
+        registrationNumber: fallbackRegNo,
         status: 'Active',
         createdAt: parsed.iat ? parsed.iat * 1000 : Date.now(),
       };
@@ -1016,7 +1037,51 @@ export async function authenticateUserPersistent(
   const store = getAuthStore();
   const localResult = authenticateUser({ email, password });
   if (localResult.user && localResult.token) {
-    if (localResult.user.role === 'teacher' || localResult.user.role === 'student') {
+    const localRecord = store.usersByEmail.get(email);
+    const localIsPlaceholderName =
+      localRecord &&
+      isNamePlaceholderOrRegNo(
+        localRecord.name,
+        localResult.user.registrationNumber,
+        localRecord.email
+      );
+
+    if (localRecord && localIsPlaceholderName) {
+      // Check Firebase Auth in case a real full name exists there while local cache stored a regNo/placeholder
+      const cloudLookup = await firebaseRecoverAccountOnSignIn({
+        email,
+        password,
+        fetchImpl: options?.fetchImpl,
+      }).catch(() => null);
+      if (
+        cloudLookup &&
+        cloudLookup.ok &&
+        cloudLookup.displayName &&
+        !isNamePlaceholderOrRegNo(
+          cloudLookup.displayName,
+          localResult.user.registrationNumber,
+          email
+        )
+      ) {
+        localRecord.name = cloudLookup.displayName.trim().slice(0, 120);
+        if (localResult.user.registrationNumber && !localRecord.registrationNumber) {
+          localRecord.registrationNumber = localResult.user.registrationNumber;
+        }
+        localRecord.updatedAt = Date.now();
+        persistAuthStore(store);
+        const refreshedUser = toPublicUser(localRecord);
+        return { user: refreshedUser, token: signSessionToken(refreshedUser) };
+      }
+    }
+
+    if (
+      (localResult.user.role === 'teacher' || localResult.user.role === 'student') &&
+      !isNamePlaceholderOrRegNo(
+        localResult.user.name,
+        localResult.user.registrationNumber,
+        localResult.user.email
+      )
+    ) {
       void firebaseSyncProfileMetadata({
         email,
         password,
@@ -1093,20 +1158,31 @@ export async function authenticateUserPersistent(
       ? 'teacher'
       : 'student';
 
+  const inferredRegNo =
+    decoded?.registrationNumber ||
+    (inferredRole === 'student' ? extractRegNoFromStudentEmail(email) || undefined : undefined);
+
+  const rawDisplayName = (recovered.displayName || '').trim();
+  const resolvedName =
+    rawDisplayName &&
+    (!inferredRegNo || !isNamePlaceholderOrRegNo(rawDisplayName, inferredRegNo, email))
+      ? rawDisplayName
+      : inferredRole === 'teacher'
+        ? 'Faculty Member'
+        : 'Student';
+
   const restoredRecord: AuthUserRecord = {
     id:
       recovered.uid
         ? `${inferredRole === 'teacher' ? 'fac' : 'stu'}-${recovered.uid}`
         : `${inferredRole === 'teacher' ? 'fac' : 'stu'}-${crypto.randomBytes(8).toString('hex')}`,
-    name:
-      recovered.displayName ||
-      (inferredRole === 'teacher' ? 'Faculty Member' : email.split('@')[0] || 'Student'),
+    name: resolvedName,
     email,
     role: inferredRole,
     university: UNIVERSITY_NAME,
     department:
       decoded?.department || (inferredRole === 'teacher' ? 'Computer Science' : 'B.Tech'),
-    registrationNumber: decoded?.registrationNumber,
+    registrationNumber: inferredRegNo,
     status: 'Active',
     passwordSalt: salt,
     passwordHash: hash,
@@ -1447,6 +1523,131 @@ export async function changeAuthenticatedPasswordPersistent(
   }).catch(() => {});
 
   return local;
+}
+
+export function updateAuthenticatedUserProfile(input: {
+  actor: PublicAuthUser;
+  name?: string;
+  registrationNumber?: string;
+  department?: string;
+}): { user?: PublicAuthUser; token?: string; error?: string; status?: number } {
+  const { actor } = input;
+  const store = getAuthStore();
+  const normalizedEmail = normalizeEmail(actor.email);
+
+  if (actor.role === 'admin') {
+    const cleanName = input.name?.trim().slice(0, 120);
+    if (cleanName && cleanName.length < 2) {
+      return { error: 'Full name must be at least 2 characters.', status: 400 };
+    }
+    if (store.claimedAdmin && store.claimedAdmin.email === normalizedEmail) {
+      if (cleanName) store.claimedAdmin.name = cleanName;
+      store.claimedAdmin.updatedAt = Date.now();
+      persistAuthStore(store);
+      const user = toPublicUser(store.claimedAdmin);
+      return { user, token: signSessionToken(user) };
+    }
+    const updatedAdmin: PublicAuthUser = {
+      ...actor,
+      name: cleanName || actor.name,
+    };
+    return { user: updatedAdmin, token: signSessionToken(updatedAdmin) };
+  }
+
+  let record = store.usersByEmail.get(normalizedEmail);
+  if (!record) {
+    // Recreate local persistent record from verified session token if disk store was missing it
+    const now = Date.now();
+    const { salt, hash } = hashPassword(crypto.randomBytes(24).toString('hex'));
+    record = {
+      id: actor.id,
+      name: actor.name,
+      email: normalizedEmail,
+      role: actor.role,
+      university: UNIVERSITY_NAME,
+      registrationNumber: actor.registrationNumber,
+      department: actor.department,
+      status: 'Active',
+      passwordSalt: salt,
+      passwordHash: hash,
+      createdAt: actor.createdAt || now,
+      updatedAt: now,
+    };
+    store.usersByEmail.set(normalizedEmail, record);
+  }
+
+  if (typeof input.name === 'string') {
+    const cleanName = input.name.trim().slice(0, 120);
+    if (cleanName.length < 2) {
+      return { error: 'Please enter a valid full name (at least 2 characters).', status: 400 };
+    }
+    record.name = cleanName;
+  }
+
+  if (typeof input.department === 'string' && input.department.trim()) {
+    record.department = input.department.trim().slice(0, 120);
+  }
+
+  if (actor.role === 'student' && typeof input.registrationNumber === 'string') {
+    const cleanReg = input.registrationNumber.trim().toUpperCase().slice(0, 64);
+    if (cleanReg.length > 0) {
+      if (cleanReg.length < 3) {
+        return {
+          error: 'University Registration Number must be at least 3 characters.',
+          status: 400,
+        };
+      }
+      for (const other of store.usersByEmail.values()) {
+        if (
+          other.email !== normalizedEmail &&
+          other.role === 'student' &&
+          other.registrationNumber?.toUpperCase() === cleanReg
+        ) {
+          return {
+            error: 'This University Registration Number is already linked to another student.',
+            status: 409,
+          };
+        }
+      }
+      record.registrationNumber = cleanReg;
+    }
+  }
+
+  record.updatedAt = Date.now();
+  persistAuthStore(store);
+
+  const user = toPublicUser(record);
+  return { user, token: signSessionToken(user) };
+}
+
+export function findStudentIdentityFromAccount(input: {
+  studentId?: string;
+  rollNo?: string;
+}): { name?: string; registrationNumber?: string } | null {
+  const store = getAuthStore();
+  const cleanId = input.studentId?.trim() ?? '';
+  const cleanRoll = input.rollNo?.trim().toUpperCase() ?? '';
+  if (!cleanId && !cleanRoll) return null;
+
+  for (const record of store.usersByEmail.values()) {
+    if (record.role !== 'student') continue;
+    const regNo =
+      record.registrationNumber?.trim() ||
+      extractRegNoFromStudentEmail(record.email) ||
+      undefined;
+    const matchesId = cleanId && record.id === cleanId;
+    const matchesRoll = cleanRoll && regNo && regNo.toUpperCase() === cleanRoll;
+    if (!matchesId && !matchesRoll) continue;
+
+    const realName = !isNamePlaceholderOrRegNo(record.name, regNo, record.email)
+      ? record.name.trim()
+      : undefined;
+    return {
+      name: realName,
+      registrationNumber: regNo,
+    };
+  }
+  return null;
 }
 
 export function listAllManagedUsers(): PublicAuthUser[] {

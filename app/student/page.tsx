@@ -17,6 +17,7 @@ import { StudentHistoryRecord, StudentPublishedResultItem } from '@/lib/types';
 import { safeFetchJson } from '@/lib/safe-fetch';
 import { parseFlexibleDateMs } from '@/lib/date-sort';
 import { AnimatedProgressBar } from '@/components/animated-progress-bar';
+import { isNamePlaceholderOrRegNo } from '@/lib/candidate-label';
 
 interface CompletedPerformanceRow {
   id: string;
@@ -34,11 +35,12 @@ interface CompletedPerformanceRow {
 
 export default function StudentDashboardPage() {
   const { studentProfile, studentHistory, studentPublishedResults } = usePariksharthi();
-  const { authToken } = useFirebase();
+  const { authReady, authToken } = useFirebase();
   const [liveResults, setLiveResults] = useState<StudentPublishedResultItem[]>([]);
   const [liveHistory, setLiveHistory] = useState<StudentHistoryRecord[]>([]);
 
   useEffect(() => {
+    if (!authReady) return;
     let active = true;
     const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
     const loadResults = async () => {
@@ -48,11 +50,11 @@ export default function StudentDashboardPage() {
       const [res, histRes] = await Promise.all([
         safeFetchJson<{ results?: StudentPublishedResultItem[] }>(
           `/api/student/results${qs}`,
-          { cache: 'no-store', headers }
+          { cache: 'no-store', credentials: 'include', headers }
         ),
         safeFetchJson<{ history?: StudentHistoryRecord[] }>(
           `/api/student/history${qs}`,
-          { cache: 'no-store', headers }
+          { cache: 'no-store', credentials: 'include', headers }
         ),
       ]);
       if (active && res.ok && res.data?.results) {
@@ -76,9 +78,16 @@ export default function StudentDashboardPage() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(timer);
     };
-  }, [studentProfile.rollNo, authToken]);
+  }, [authReady, studentProfile.rollNo, authToken]);
 
-  const firstName = studentProfile.fullName.split(/\s+/)[0] || studentProfile.fullName;
+  const needsFullName = isNamePlaceholderOrRegNo(
+    studentProfile.fullName,
+    studentProfile.rollNo,
+    studentProfile.email
+  );
+  const firstName = needsFullName
+    ? 'Student'
+    : studentProfile.fullName.split(/\s+/)[0] || studentProfile.fullName;
 
   const allPublishedResults = useMemo(() => {
     const seen = new Set(liveResults.map((r) => r.id));
@@ -201,11 +210,30 @@ export default function StudentDashboardPage() {
         <header className="flex flex-col gap-1">
           <p className="font-label text-xs font-medium text-on-surface-variant">
             {studentProfile.courseDepartment} · {studentProfile.semester}
+            {studentProfile.rollNo ? ` · Regd No: ${studentProfile.rollNo}` : ''}
           </p>
           <h1 className="font-headline text-3xl font-bold text-on-surface">
             Welcome back, {firstName}
           </h1>
         </header>
+
+        {needsFullName && (
+          <Link
+            href="/student/profile"
+            className="px-4 py-3 rounded-md border border-primary/30 bg-primary-container/30 text-on-surface flex items-center justify-between gap-4 hover:border-primary transition-colors"
+          >
+            <div className="min-w-0">
+              <p className="font-title text-sm font-semibold">Complete your student profile</p>
+              <p className="font-body text-xs text-on-surface-variant">
+                Add your full name in Profile so exams and released results display Name (Regd No).
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1 font-label text-xs font-semibold text-primary shrink-0 whitespace-nowrap">
+              <span>Update Profile</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </span>
+          </Link>
+        )}
 
         {/* Published Results Notification (Strictly no upcoming exam notifications) */}
         {studentProfile.notifyExamPublished && latestPublished && (

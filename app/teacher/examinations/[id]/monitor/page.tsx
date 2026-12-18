@@ -30,6 +30,7 @@ import {
 import { safeFetchJson } from '@/lib/safe-fetch';
 import { formatSecondsCompact } from '@/lib/timing';
 import { computeClockOffsetMs, computeSynchronizedSecondsLeft } from '@/lib/countdown-sync';
+import { resolveCandidateDisplay } from '@/lib/candidate-label';
 
 type FilterTab = 'all' | 'flagged' | 'in_progress' | 'submitted' | 'disconnected';
 
@@ -79,7 +80,8 @@ export default function ExamMonitorPage() {
   const { examinations, updateExamination } = usePariksharthi();
   const { authToken } = useFirebase();
 
-  const exam = examinations.find((e) => e.id === params.id) ?? examinations[0];
+  const exam = examinations.find((e) => e.id === params.id);
+  const targetExamId = exam?.id ?? params.id;
 
   const [session, setSession] = useState<PublicClassroomSession | null>(null);
   const [liveStudents, setLiveStudents] = useState<LiveSessionStudent[]>([]);
@@ -112,13 +114,13 @@ export default function ExamMonitorPage() {
       ? { Authorization: `Bearer ${authToken}` }
       : {};
     let targetSessionId = sessionId;
-    if (!targetSessionId) {
+    if (!targetSessionId && targetExamId) {
       const listRes = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>(
         '/api/sessions',
-        { cache: 'no-store', headers: authHeaders }
+        { cache: 'no-store', credentials: 'include', headers: authHeaders }
       );
       if (listRes.ok && listRes.data?.sessions) {
-        const matched = listRes.data.sessions.find((s) => s.examId === exam?.id);
+        const matched = listRes.data.sessions.find((s) => s.examId === targetExamId);
         targetSessionId = matched?.id;
       }
     }
@@ -128,7 +130,11 @@ export default function ExamMonitorPage() {
       session?: PublicClassroomSession;
       liveStudents?: LiveSessionStudent[];
       activityLogs?: Array<{ id: string; timestamp: number; message: string }>;
-    }>(`/api/sessions/${targetSessionId}`, { cache: 'no-store', headers: authHeaders });
+    }>(`/api/sessions/${targetSessionId}`, {
+      cache: 'no-store',
+      credentials: 'include',
+      headers: authHeaders,
+    });
 
     if (res.ok && res.data) {
       const latest = res.data.session ?? null;
@@ -143,7 +149,7 @@ export default function ExamMonitorPage() {
         window.dispatchEvent(new Event('pariksharthi:sessions-changed'));
       }
     }
-  }, [authToken, exam, sessionId, updateExamination, syncSessionState]);
+  }, [authToken, exam, targetExamId, sessionId, updateExamination, syncSessionState]);
 
   useEffect(() => {
     const initial = window.setTimeout(() => {
@@ -216,7 +222,11 @@ export default function ExamMonitorPage() {
       }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
-        return s.name.toLowerCase().includes(q) || s.rollNo.toLowerCase().includes(q);
+        const cand = resolveCandidateDisplay(s.name, s.rollNo);
+        return (
+          cand.displayName.toLowerCase().includes(q) ||
+          (cand.regNo || s.rollNo).toLowerCase().includes(q)
+        );
       }
       return true;
     });
@@ -235,6 +245,7 @@ export default function ExamMonitorPage() {
       `/api/sessions/${session.id}`,
       {
         method: 'PATCH',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -265,6 +276,7 @@ export default function ExamMonitorPage() {
       error?: string;
     }>(`/api/sessions/${session.id}`, {
       method: 'PATCH',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -311,11 +323,12 @@ export default function ExamMonitorPage() {
             <div className="flex items-center gap-2.5">
               <LiveIndicatorBadge label={session?.status ?? exam?.status ?? 'Live'} />
               <span className="font-mono text-xs text-on-surface-variant">
-                {exam?.subject ?? 'Examination'} · {exam?.courseClass ?? ''}
+                {exam?.subject ?? session?.subject ?? 'Examination'} ·{' '}
+                {exam?.courseClass ?? session?.courseClass ?? ''}
               </span>
             </div>
             <h1 className="font-headline text-2xl sm:text-3xl font-bold text-on-surface mt-1">
-              {exam?.title ?? 'Live Classroom Monitoring'}
+              {exam?.title ?? session?.examTitle ?? 'Live Classroom Monitoring'}
             </h1>
           </div>
 
@@ -334,7 +347,7 @@ export default function ExamMonitorPage() {
             {session && session.status !== 'Closed' && (
               <>
                 <Link
-                  href={`/teacher/examinations/${exam?.id ?? ''}/display`}
+                  href={`/teacher/examinations/${targetExamId}/display`}
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded bg-primary text-on-primary font-label text-xs font-medium hover:opacity-95"
                 >
                   <QrCode className="w-4 h-4" />
@@ -373,7 +386,7 @@ export default function ExamMonitorPage() {
               </>
             )}
             <Link
-              href={`/teacher/examinations/${exam?.id ?? ''}/results`}
+              href={`/teacher/examinations/${targetExamId}/results`}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded bg-surface-container-lowest border border-outline-variant font-label text-xs font-medium text-on-surface hover:bg-surface-container-low"
             >
               <CheckCircle2 className="w-4 h-4 text-success" />
@@ -547,6 +560,7 @@ export default function ExamMonitorPage() {
                     const active = selectedStudent?.studentId === stu.studentId;
                     const maxStrikes = stu.maxTabWarnings ?? 3;
                     const latestEvent = stu.events[0];
+                    const cand = resolveCandidateDisplay(stu.name, stu.rollNo);
                     return (
                       <tr
                         key={stu.studentId}
@@ -557,11 +571,13 @@ export default function ExamMonitorPage() {
                       >
                         <td className="px-4 py-3.5">
                           <p className="font-body text-sm font-medium text-on-surface">
-                            {stu.name}
+                            {cand.displayName}
                           </p>
-                          <p className="font-mono text-xs text-on-surface-variant tabular-nums">
-                            {stu.rollNo}
-                          </p>
+                          {(cand.regNo || stu.rollNo) && (
+                            <p className="font-mono text-xs text-on-surface-variant tabular-nums">
+                              {cand.regNo || stu.rollNo}
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3.5">
                           <StatusBadge
@@ -613,10 +629,11 @@ export default function ExamMonitorPage() {
               <div className="flex items-start justify-between gap-2 pb-3 border-b border-outline-variant">
                 <div>
                   <h2 className="font-title text-base font-semibold text-on-surface">
-                    {selectedStudent.name}
+                    {resolveCandidateDisplay(selectedStudent.name, selectedStudent.rollNo).displayName}
                   </h2>
                   <p className="font-mono text-xs text-on-surface-variant">
-                    {selectedStudent.rollNo}
+                    {resolveCandidateDisplay(selectedStudent.name, selectedStudent.rollNo).regNo ||
+                      selectedStudent.rollNo}
                   </p>
                 </div>
                 <span className="font-mono text-xs font-semibold text-error tabular-nums">

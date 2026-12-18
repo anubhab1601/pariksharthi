@@ -1,6 +1,14 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
 import {
   ActivityFeedItem,
   AdminActivityItem,
@@ -19,7 +27,13 @@ import {
   TeacherProfile,
 } from './types';
 import { useFirebase } from '@/components/firebase-provider';
+import { safeFetchJson } from '@/lib/safe-fetch';
 import type { PublicAuthUser } from '@/lib/auth-backend';
+import {
+  extractRegNoFromStudentEmail,
+  isGenericRollPlaceholder,
+  isNamePlaceholderOrRegNo,
+} from '@/lib/candidate-label';
 
 const UNIVERSITY_NAME = 'C. V. Raman Global University';
 
@@ -83,8 +97,20 @@ function createCleanStateForUser(authUser: PublicAuthUser | null): PariksharthiS
   const isTeacher = authUser?.role === 'teacher';
   const isStudent = authUser?.role === 'student';
 
+  const resolvedRegNo = isStudent
+    ? (authUser?.registrationNumber && !isGenericRollPlaceholder(authUser.registrationNumber)
+        ? authUser.registrationNumber
+        : extractRegNoFromStudentEmail(authUser?.email)) || ''
+    : '';
   const teacherName = isTeacher && authUser?.name ? authUser.name : 'Faculty Member';
-  const studentName = isStudent && authUser?.name ? authUser.name : 'Student';
+  const rawStudentName = isStudent && authUser?.name ? authUser.name : 'Student';
+  const studentName = isNamePlaceholderOrRegNo(
+    rawStudentName,
+    resolvedRegNo,
+    authUser?.email
+  )
+    ? 'Student'
+    : rawStudentName;
 
   return {
     teacherProfile: {
@@ -101,8 +127,8 @@ function createCleanStateForUser(authUser: PublicAuthUser | null): PariksharthiS
     studentProfile: {
       fullName: studentName,
       initials: deriveInitials(studentName, 'ST'),
-      rollNo: (isStudent && authUser?.registrationNumber) || '',
-      courseDepartment: 'B.Tech',
+      rollNo: resolvedRegNo,
+      courseDepartment: (isStudent && authUser?.department) || 'B.Tech',
       semester: 'Semester V',
       institution: UNIVERSITY_NAME,
       email: (isStudent && authUser?.email) || '',
@@ -122,7 +148,7 @@ function createCleanStateForUser(authUser: PublicAuthUser | null): PariksharthiS
       subjectCode: '',
       submittedAt: '',
       candidateName: studentName,
-      candidateRollNo: (isStudent && authUser?.registrationNumber) || '',
+      candidateRollNo: resolvedRegNo,
       answeredCount: 0,
       unansweredCount: 0,
       markedCount: 0,
@@ -211,14 +237,34 @@ function readSnapshotForScope(
           }
         : cleanDefaults.teacherProfile,
       studentProfile: parsed.studentProfile
-        ? {
-            ...cleanDefaults.studentProfile,
-            ...parsed.studentProfile,
-            institution: UNIVERSITY_NAME,
-            ...(authUser?.role === 'student' && authUser.registrationNumber
-              ? { rollNo: authUser.registrationNumber, email: authUser.email }
-              : {}),
-          }
+        ? (() => {
+            const effectiveRoll =
+              (authUser?.role === 'student'
+                ? cleanDefaults.studentProfile.rollNo || parsed.studentProfile.rollNo
+                : parsed.studentProfile.rollNo) || '';
+            const serverHasRealName =
+              authUser?.role === 'student' &&
+              !isNamePlaceholderOrRegNo(authUser.name, effectiveRoll, authUser.email);
+            const localHasRealName = !isNamePlaceholderOrRegNo(
+              parsed.studentProfile.fullName,
+              effectiveRoll,
+              authUser?.email ?? parsed.studentProfile.email
+            );
+            const resolvedFullName = serverHasRealName
+              ? authUser!.name
+              : localHasRealName
+                ? parsed.studentProfile.fullName
+                : 'Student';
+            return {
+              ...cleanDefaults.studentProfile,
+              ...parsed.studentProfile,
+              fullName: resolvedFullName,
+              initials: deriveInitials(resolvedFullName, 'ST'),
+              institution: UNIVERSITY_NAME,
+              rollNo: effectiveRoll,
+              ...(authUser?.role === 'student' ? { email: authUser.email } : {}),
+            };
+          })()
         : cleanDefaults.studentProfile,
       examinations: Array.isArray(parsed.examinations)
         ? ensureUniqueIds(parsed.examinations)
@@ -261,7 +307,8 @@ const emptySubscribe = () => () => {};
 const PariksharthiContext = createContext<PariksharthiContextValue | null>(null);
 
 export function PariksharthiProvider({ children }: { children: React.ReactNode }) {
-  const { authUser } = useFirebase();
+  const { authUser, authToken, setAuthSession } = useFirebase();
+  const autoSyncedUserIdRef = useRef<string | null>(null);
 
   const storageKey = useMemo(
     () =>
@@ -304,6 +351,59 @@ export function PariksharthiProvider({ children }: { children: React.ReactNode }
     () => true,
     () => false
   );
+
+  useEffect(() => {
+    if (!hydrated || !authUser || authUser.role !== 'student') return;
+    if (autoSyncedUserIdRef.current === authUser.id) return;
+
+    const effectiveRoll =
+      state.studentProfile.rollNo ||
+      authUser.registrationNumber ||
+      extractRegNoFromStudentEmail(authUser.email) ||
+      '';
+    const serverNeedsName = isNamePlaceholderOrRegNo(
+      authUser.name,
+      effectiveRoll,
+      authUser.email
+    );
+    const localHasRealName = !isNamePlaceholderOrRegNo(
+      state.studentProfile.fullName,
+      effectiveRoll,
+      authUser.email
+    );
+
+    if (!serverNeedsName || !localHasRealName) return;
+
+    autoSyncedUserIdRef.current = authUser.id;
+    let active = true;
+    void safeFetchJson<{ user?: PublicAuthUser; token?: string }>('/api/auth/me', {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
+      body: JSON.stringify({
+        name: state.studentProfile.fullName.trim(),
+        registrationNumber: effectiveRoll || undefined,
+      }),
+    }).then((res) => {
+      if (active && res.ok && res.data?.user && res.data?.token) {
+        setAuthSession(res.data.user, res.data.token);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    hydrated,
+    authUser,
+    authToken,
+    state.studentProfile.fullName,
+    state.studentProfile.rollNo,
+    setAuthSession,
+  ]);
 
   const updateStore = useCallback(
     (updater: (prev: PariksharthiState) => PariksharthiState) => {
