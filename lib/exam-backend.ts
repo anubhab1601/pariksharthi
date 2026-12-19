@@ -301,6 +301,7 @@ function initBackend(): BackendState {
 
 export function resetExamBackendForTests(): void {
   globalThis.__pariksharthiBackendState = undefined;
+  globalThis.__pariksharthiKvCache = undefined;
 }
 
 function hashToken(token: string): string {
@@ -2436,8 +2437,74 @@ function serializeSessionForKv(session: StoredClassroomSession): string {
   });
 }
 
+interface KvReadCache {
+  allSessionsAt: number;
+  sessionFullAt: Map<string, number>;
+  sessionMetaAt: Map<string, number>;
+  attemptAt: Map<string, number>;
+  attemptSessionId: Map<string, string>;
+  inFlight: Map<string, Promise<unknown>>;
+}
+
+declare global {
+  var __pariksharthiKvCache: KvReadCache | undefined;
+}
+
+const KV_ALL_SESSIONS_CACHE_TTL_MS = 10_000;
+const KV_SESSION_FULL_CACHE_TTL_MS = 3_000;
+const KV_SESSION_META_CACHE_TTL_MS = 8_000;
+const KV_ATTEMPT_CACHE_TTL_MS = 3_000;
+const KV_WAITING_HEARTBEAT_WRITE_MS = 60_000;
+const KV_LIVE_HEARTBEAT_WRITE_MS = 25_000;
+
+function getKvCache(): KvReadCache {
+  if (!globalThis.__pariksharthiKvCache) {
+    globalThis.__pariksharthiKvCache = {
+      allSessionsAt: 0,
+      sessionFullAt: new Map<string, number>(),
+      sessionMetaAt: new Map<string, number>(),
+      attemptAt: new Map<string, number>(),
+      attemptSessionId: new Map<string, string>(),
+      inFlight: new Map<string, Promise<unknown>>(),
+    };
+  }
+  return globalThis.__pariksharthiKvCache;
+}
+
+function coalesceKvRead<T>(key: string, loader: () => Promise<T>): Promise<T> {
+  const cache = getKvCache();
+  const existing = cache.inFlight.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+  const promise = loader().finally(() => {
+    if (cache.inFlight.get(key) === promise) {
+      cache.inFlight.delete(key);
+    }
+  });
+  cache.inFlight.set(key, promise);
+  return promise;
+}
+
+function invalidateKvSessionCache(sessionId: string): void {
+  const cache = getKvCache();
+  cache.sessionFullAt.delete(sessionId);
+  cache.sessionMetaAt.delete(sessionId);
+  cache.allSessionsAt = 0;
+}
+
+function invalidateKvAttemptCache(attemptId: string): void {
+  const cache = getKvCache();
+  cache.attemptAt.delete(attemptId);
+  cache.allSessionsAt = 0;
+}
+
 async function kvDeleteSessionKeys(session: StoredClassroomSession): Promise<void> {
   if (!isSharedKvConfigured()) return;
+  const cache = getKvCache();
+  invalidateKvSessionCache(session.id);
+  for (const aId of session.attemptIds) {
+    cache.attemptAt.delete(aId);
+    cache.attemptSessionId.delete(aId);
+  }
   await kvSRem(KV_SESSIONS_INDEX, session.id);
   await kvDelKeys(
     kvSessionKey(session.id),
@@ -2447,185 +2514,315 @@ async function kvDeleteSessionKeys(session: StoredClassroomSession): Promise<voi
   );
 }
 
-async function kvSyncSessionAndAttempts(sessionId: string): Promise<StoredClassroomSession | null> {
+async function kvSyncSessionMetaOnly(
+  sessionId: string,
+  options?: { force?: boolean }
+): Promise<StoredClassroomSession | null> {
   const state = initBackend();
   if (!isSharedKvConfigured()) {
     return state.sessions.get(sessionId) ?? null;
   }
 
-  const pipe = await kvPipeline([
-    ['GET', kvSessionKey(sessionId)],
-    ['SMEMBERS', kvSessionAttemptsKey(sessionId)],
-  ]);
-
-  const rawSessionStr = pipe && typeof pipe[0] === 'string' ? pipe[0] : null;
-  if (!rawSessionStr) {
-    return state.sessions.get(sessionId) ?? null;
-  }
-
-  let parsedSession: StoredClassroomSession;
-  try {
-    parsedSession = JSON.parse(rawSessionStr) as StoredClassroomSession;
-  } catch {
-    return state.sessions.get(sessionId) ?? null;
-  }
-
-  const kvAttemptIds = Array.isArray(pipe?.[1])
-    ? (pipe[1] as unknown[]).filter((v): v is string => typeof v === 'string')
-    : [];
-  const allAttemptIds = Array.from(
-    new Set([...(parsedSession.attemptIds ?? []), ...kvAttemptIds])
+  const cache = getKvCache();
+  const now = Date.now();
+  const lastMeta = Math.max(
+    cache.sessionMetaAt.get(sessionId) ?? 0,
+    cache.sessionFullAt.get(sessionId) ?? 0
   );
+  if (!options?.force && now - lastMeta < KV_SESSION_META_CACHE_TTL_MS && state.sessions.has(sessionId)) {
+    return state.sessions.get(sessionId) ?? null;
+  }
 
-  let attemptObjects: Array<StoredStudentAttempt | null> = [];
-  if (allAttemptIds.length > 0) {
-    const rawAttempts = await kvMGetStrings(allAttemptIds.map(kvAttemptKey));
-    attemptObjects = rawAttempts.map((raw) => {
-      if (!raw) return null;
-      try {
-        return JSON.parse(raw) as StoredStudentAttempt;
-      } catch {
-        return null;
+  return coalesceKvRead(`sess-meta:${sessionId}`, async () => {
+    const rawSessionStr = await kvGetString(kvSessionKey(sessionId));
+    if (!rawSessionStr) {
+      return state.sessions.get(sessionId) ?? null;
+    }
+
+    let parsedSession: StoredClassroomSession;
+    try {
+      parsedSession = JSON.parse(rawSessionStr) as StoredClassroomSession;
+    } catch {
+      return state.sessions.get(sessionId) ?? null;
+    }
+
+    const existing = state.sessions.get(sessionId);
+    const mergedAttemptIds = Array.from(
+      new Set([...(existing?.attemptIds ?? []), ...(parsedSession.attemptIds ?? [])])
+    );
+    const merged = mergeSessionIntoState(state, { ...parsedSession, attemptIds: mergedAttemptIds }, [], []);
+    const mutated = evaluateSessionAutoRelease(merged, Date.now());
+    persistBackendState(state);
+    cache.sessionMetaAt.set(sessionId, Date.now());
+
+    if (mutated && merged.status === 'Closed') {
+      await kvPersistSessionMeta(merged);
+    }
+    return merged;
+  });
+}
+
+async function kvSyncSessionAndAttempts(
+  sessionId: string,
+  options?: { force?: boolean }
+): Promise<StoredClassroomSession | null> {
+  const state = initBackend();
+  if (!isSharedKvConfigured()) {
+    return state.sessions.get(sessionId) ?? null;
+  }
+
+  const cache = getKvCache();
+  const now = Date.now();
+  const lastSync = cache.sessionFullAt.get(sessionId) ?? 0;
+  if (!options?.force && now - lastSync < KV_SESSION_FULL_CACHE_TTL_MS && state.sessions.has(sessionId)) {
+    return state.sessions.get(sessionId) ?? null;
+  }
+
+  return coalesceKvRead(`sess-full:${sessionId}`, async () => {
+    const pipe = await kvPipeline([
+      ['GET', kvSessionKey(sessionId)],
+      ['SMEMBERS', kvSessionAttemptsKey(sessionId)],
+    ]);
+
+    const rawSessionStr = pipe && typeof pipe[0] === 'string' ? pipe[0] : null;
+    if (!rawSessionStr) {
+      return state.sessions.get(sessionId) ?? null;
+    }
+
+    let parsedSession: StoredClassroomSession;
+    try {
+      parsedSession = JSON.parse(rawSessionStr) as StoredClassroomSession;
+    } catch {
+      return state.sessions.get(sessionId) ?? null;
+    }
+
+    const kvAttemptIds = Array.isArray(pipe?.[1])
+      ? (pipe[1] as unknown[]).filter((v): v is string => typeof v === 'string')
+      : [];
+    const allAttemptIds = Array.from(
+      new Set([...(parsedSession.attemptIds ?? []), ...kvAttemptIds])
+    );
+
+    let attemptObjects: Array<StoredStudentAttempt | null> = [];
+    if (allAttemptIds.length > 0) {
+      const rawAttempts = await kvMGetStrings(allAttemptIds.map(kvAttemptKey));
+      attemptObjects = rawAttempts.map((raw) => {
+        if (!raw) return null;
+        try {
+          return JSON.parse(raw) as StoredStudentAttempt;
+        } catch {
+          return null;
+        }
+      });
+    }
+
+    const merged = mergeSessionIntoState(state, parsedSession, kvAttemptIds, attemptObjects);
+    const mutated = evaluateSessionAutoRelease(merged, Date.now());
+    persistBackendState(state);
+
+    const syncedAt = Date.now();
+    cache.sessionFullAt.set(sessionId, syncedAt);
+    cache.sessionMetaAt.set(sessionId, syncedAt);
+    for (const att of attemptObjects) {
+      if (att?.id) {
+        cache.attemptAt.set(att.id, syncedAt);
+        cache.attemptSessionId.set(att.id, sessionId);
       }
-    });
-  }
+    }
 
-  const merged = mergeSessionIntoState(state, parsedSession, kvAttemptIds, attemptObjects);
-  const mutated = evaluateSessionAutoRelease(merged, Date.now());
-  persistBackendState(state);
-
-  if (mutated && merged.status === 'Closed') {
-    const attList = merged.attemptIds
-      .map((id) => state.attempts.get(id))
-      .filter((a): a is StoredStudentAttempt => Boolean(a));
-    await kvPersistSessionWithAttempts(merged, attList);
-  }
-  return merged;
+    if (mutated && merged.status === 'Closed') {
+      const attList = merged.attemptIds
+        .map((id) => state.attempts.get(id))
+        .filter((a): a is StoredStudentAttempt => Boolean(a));
+      await kvPersistSessionWithAttempts(merged, attList);
+    }
+    return merged;
+  });
 }
 
 async function kvHydrateExamActiveSession(examId: string): Promise<void> {
   if (!isSharedKvConfigured() || !examId) return;
   const activeId = await kvGetString(kvExamActiveKey(examId));
   if (activeId) {
-    await kvSyncSessionAndAttempts(activeId);
+    await kvSyncSessionAndAttempts(activeId, { force: true });
   }
 }
 
-async function kvHydrateAllSessions(): Promise<void> {
+async function kvHydrateAllSessions(options?: { force?: boolean }): Promise<void> {
   if (!isSharedKvConfigured()) return;
-  const state = initBackend();
-  const sessionIds = await kvSMembers(KV_SESSIONS_INDEX);
-  if (sessionIds.length === 0) return;
-
-  const sessionStrings = await kvMGetStrings(sessionIds.map(kvSessionKey));
-  const attemptSetPipe = await kvPipeline(
-    sessionIds.map((id) => ['SMEMBERS', kvSessionAttemptsKey(id)])
-  );
-
-  const expiredSessionIds: string[] = [];
-  const parsedEntries: Array<{
-    session: StoredClassroomSession;
-    attemptIds: string[];
-  }> = [];
-  const allAttemptIdSet = new Set<string>();
-
-  for (let i = 0; i < sessionIds.length; i++) {
-    const rawSess = sessionStrings[i];
-    if (!rawSess) {
-      expiredSessionIds.push(sessionIds[i]);
-      continue;
-    }
-    try {
-      const sess = JSON.parse(rawSess) as StoredClassroomSession;
-      const kvSetIds =
-        attemptSetPipe && Array.isArray(attemptSetPipe[i])
-          ? (attemptSetPipe[i] as unknown[]).filter((v): v is string => typeof v === 'string')
-          : [];
-      const mergedIds = Array.from(new Set([...(sess.attemptIds ?? []), ...kvSetIds]));
-      for (const aId of mergedIds) allAttemptIdSet.add(aId);
-      parsedEntries.push({ session: sess, attemptIds: mergedIds });
-    } catch {
-      expiredSessionIds.push(sessionIds[i]);
-    }
-  }
-
-  // Prune expired / dead session IDs from Redis index so free-tier DB stays clean automatically
-  if (expiredSessionIds.length > 0) {
-    await kvPipeline([
-      ['SREM', KV_SESSIONS_INDEX, ...expiredSessionIds],
-      ...expiredSessionIds.map((id) => ['DEL', kvSessionAttemptsKey(id)]),
-    ]);
-  }
-
-  const attemptIdList = Array.from(allAttemptIdSet);
-  const attemptsById = new Map<string, StoredStudentAttempt>();
-  if (attemptIdList.length > 0) {
-    const rawAttempts = await kvMGetStrings(attemptIdList.map(kvAttemptKey));
-    for (let i = 0; i < attemptIdList.length; i++) {
-      const rawAtt = rawAttempts[i];
-      if (!rawAtt) continue;
-      try {
-        const att = JSON.parse(rawAtt) as StoredStudentAttempt;
-        if (att?.id) attemptsById.set(att.id, att);
-      } catch {
-        // ignore malformed record
-      }
-    }
-  }
-
+  const cache = getKvCache();
   const now = Date.now();
-  const autoClosedSessions: StoredClassroomSession[] = [];
-  for (const entry of parsedEntries) {
-    const attObjs = entry.attemptIds.map((aId) => attemptsById.get(aId) ?? null);
-    const merged = mergeSessionIntoState(state, entry.session, entry.attemptIds, attObjs);
-    if (evaluateSessionAutoRelease(merged, now) && merged.status === 'Closed') {
-      autoClosedSessions.push(merged);
-    }
-  }
-  persistBackendState(state);
-
-  for (const closed of autoClosedSessions) {
-    const attList = closed.attemptIds
-      .map((id) => state.attempts.get(id))
-      .filter((a): a is StoredStudentAttempt => Boolean(a));
-    await kvPersistSessionWithAttempts(closed, attList);
-  }
-}
-
-async function kvHydrateAttemptAndSession(attemptId: string): Promise<void> {
-  if (!isSharedKvConfigured()) return;
-  const state = initBackend();
-  const rawAtt = await kvGetString(kvAttemptKey(attemptId));
-  if (!rawAtt) return;
-  let att: StoredStudentAttempt;
-  try {
-    att = JSON.parse(rawAtt) as StoredStudentAttempt;
-  } catch {
+  if (!options?.force && now - cache.allSessionsAt < KV_ALL_SESSIONS_CACHE_TTL_MS) {
     return;
   }
-  if (!att?.id) return;
-  state.attempts.set(att.id, att);
 
-  const rawSess = await kvGetString(kvSessionKey(att.sessionId));
-  if (rawSess) {
-    try {
-      const sess = JSON.parse(rawSess) as StoredClassroomSession;
-      if (!sess.attemptIds.includes(att.id)) {
-        sess.attemptIds.push(att.id);
-      }
-      state.sessions.set(sess.id, sess);
-      state.exams.set(sess.exam.id, sess.exam);
-      if (sess.status !== 'Closed') {
-        state.activeSessionByExamId.set(sess.exam.id, sess.id);
-      }
-    } catch {
-      // ignore malformed session
+  return coalesceKvRead('all-sessions', async () => {
+    const state = initBackend();
+    const sessionIds = await kvSMembers(KV_SESSIONS_INDEX);
+    if (sessionIds.length === 0) {
+      cache.allSessionsAt = Date.now();
+      return;
     }
+
+    const sessionStrings = await kvMGetStrings(sessionIds.map(kvSessionKey));
+    const attemptSetPipe = await kvPipeline(
+      sessionIds.map((id) => ['SMEMBERS', kvSessionAttemptsKey(id)])
+    );
+
+    const expiredSessionIds: string[] = [];
+    const parsedEntries: Array<{
+      session: StoredClassroomSession;
+      attemptIds: string[];
+    }> = [];
+    const allAttemptIdSet = new Set<string>();
+
+    for (let i = 0; i < sessionIds.length; i++) {
+      const rawSess = sessionStrings[i];
+      if (!rawSess) {
+        expiredSessionIds.push(sessionIds[i]);
+        continue;
+      }
+      try {
+        const sess = JSON.parse(rawSess) as StoredClassroomSession;
+        const kvSetIds =
+          attemptSetPipe && Array.isArray(attemptSetPipe[i])
+            ? (attemptSetPipe[i] as unknown[]).filter((v): v is string => typeof v === 'string')
+            : [];
+        const mergedIds = Array.from(new Set([...(sess.attemptIds ?? []), ...kvSetIds]));
+        for (const aId of mergedIds) allAttemptIdSet.add(aId);
+        parsedEntries.push({ session: sess, attemptIds: mergedIds });
+      } catch {
+        expiredSessionIds.push(sessionIds[i]);
+      }
+    }
+
+    // Prune expired / dead session IDs from Redis index so free-tier DB stays clean automatically
+    if (expiredSessionIds.length > 0) {
+      await kvPipeline([
+        ['SREM', KV_SESSIONS_INDEX, ...expiredSessionIds],
+        ...expiredSessionIds.map((id) => ['DEL', kvSessionAttemptsKey(id)]),
+      ]);
+    }
+
+    const attemptIdList = Array.from(allAttemptIdSet);
+    const attemptsById = new Map<string, StoredStudentAttempt>();
+    if (attemptIdList.length > 0) {
+      const rawAttempts = await kvMGetStrings(attemptIdList.map(kvAttemptKey));
+      for (let i = 0; i < attemptIdList.length; i++) {
+        const rawAtt = rawAttempts[i];
+        if (!rawAtt) continue;
+        try {
+          const att = JSON.parse(rawAtt) as StoredStudentAttempt;
+          if (att?.id) attemptsById.set(att.id, att);
+        } catch {
+          // ignore malformed record
+        }
+      }
+    }
+
+    const syncedAt = Date.now();
+    const autoClosedSessions: StoredClassroomSession[] = [];
+    for (const entry of parsedEntries) {
+      const attObjs = entry.attemptIds.map((aId) => attemptsById.get(aId) ?? null);
+      const merged = mergeSessionIntoState(state, entry.session, entry.attemptIds, attObjs);
+      cache.sessionFullAt.set(merged.id, syncedAt);
+      cache.sessionMetaAt.set(merged.id, syncedAt);
+      for (const att of attObjs) {
+        if (att?.id) {
+          cache.attemptAt.set(att.id, syncedAt);
+          cache.attemptSessionId.set(att.id, merged.id);
+        }
+      }
+      if (evaluateSessionAutoRelease(merged, syncedAt) && merged.status === 'Closed') {
+        autoClosedSessions.push(merged);
+      }
+    }
+    persistBackendState(state);
+    cache.allSessionsAt = syncedAt;
+
+    for (const closed of autoClosedSessions) {
+      const attList = closed.attemptIds
+        .map((id) => state.attempts.get(id))
+        .filter((a): a is StoredStudentAttempt => Boolean(a));
+      await kvPersistSessionWithAttempts(closed, attList);
+    }
+  });
+}
+
+async function kvHydrateAttemptAndSession(
+  attemptId: string,
+  options?: { force?: boolean }
+): Promise<void> {
+  if (!isSharedKvConfigured()) return;
+  const state = initBackend();
+  const cache = getKvCache();
+  const now = Date.now();
+  const knownSessionId =
+    cache.attemptSessionId.get(attemptId) ?? state.attempts.get(attemptId)?.sessionId;
+  const lastAttemptSync = cache.attemptAt.get(attemptId) ?? 0;
+
+  if (
+    !options?.force &&
+    now - lastAttemptSync < KV_ATTEMPT_CACHE_TTL_MS &&
+    state.attempts.has(attemptId) &&
+    knownSessionId &&
+    state.sessions.has(knownSessionId)
+  ) {
+    return;
   }
+
+  return coalesceKvRead(`att:${attemptId}`, async () => {
+    let rawAtt: string | null = null;
+    let rawSess: string | null = null;
+
+    if (knownSessionId) {
+      const pipe = await kvPipeline([
+        ['GET', kvAttemptKey(attemptId)],
+        ['GET', kvSessionKey(knownSessionId)],
+      ]);
+      rawAtt = pipe && typeof pipe[0] === 'string' ? pipe[0] : null;
+      rawSess = pipe && typeof pipe[1] === 'string' ? pipe[1] : null;
+    } else {
+      rawAtt = await kvGetString(kvAttemptKey(attemptId));
+    }
+
+    if (!rawAtt) return;
+    let att: StoredStudentAttempt;
+    try {
+      att = JSON.parse(rawAtt) as StoredStudentAttempt;
+    } catch {
+      return;
+    }
+    if (!att?.id) return;
+    state.attempts.set(att.id, att);
+    cache.attemptSessionId.set(att.id, att.sessionId);
+
+    if (!rawSess && att.sessionId !== knownSessionId) {
+      rawSess = await kvGetString(kvSessionKey(att.sessionId));
+    }
+    if (rawSess) {
+      try {
+        const sess = JSON.parse(rawSess) as StoredClassroomSession;
+        if (!sess.attemptIds.includes(att.id)) {
+          sess.attemptIds.push(att.id);
+        }
+        state.sessions.set(sess.id, sess);
+        state.exams.set(sess.exam.id, sess.exam);
+        if (sess.status !== 'Closed') {
+          state.activeSessionByExamId.set(sess.exam.id, sess.id);
+        }
+        cache.sessionMetaAt.set(sess.id, Date.now());
+      } catch {
+        // ignore malformed session
+      }
+    }
+    cache.attemptAt.set(attemptId, Date.now());
+  });
 }
 
 async function kvPersistSessionMeta(session: StoredClassroomSession): Promise<void> {
   if (!isSharedKvConfigured()) return;
+  invalidateKvSessionCache(session.id);
   // Empty closed/test sessions leave zero footprint in Redis
   if (session.status === 'Closed' && session.attemptIds.length === 0) {
     await kvDeleteSessionKeys(session);
@@ -2647,6 +2844,8 @@ async function kvPersistSessionMeta(session: StoredClassroomSession): Promise<vo
     cmds.push(['SET', kvExamActiveKey(session.exam.id), session.id, 'EX', ttl]);
   }
   await kvPipeline(cmds);
+  const ts = Date.now();
+  getKvCache().sessionMetaAt.set(session.id, ts);
 }
 
 async function kvPersistSessionWithAttempts(
@@ -2654,6 +2853,7 @@ async function kvPersistSessionWithAttempts(
   attempts: StoredStudentAttempt[]
 ): Promise<void> {
   if (!isSharedKvConfigured()) return;
+  invalidateKvSessionCache(session.id);
   if (session.status === 'Closed' && session.attemptIds.length === 0) {
     await kvDeleteSessionKeys(session);
     return;
@@ -2674,8 +2874,10 @@ async function kvPersistSessionWithAttempts(
     cmds.push(['SET', kvExamActiveKey(session.exam.id), session.id, 'EX', ttl]);
   }
   const writtenAttemptIds = new Set<string>();
+  const cache = getKvCache();
   for (const att of attempts) {
     writtenAttemptIds.add(att.id);
+    cache.attemptAt.delete(att.id);
     cmds.push(['SET', kvAttemptKey(att.id), serializeAttemptForKv(att), 'EX', ttl]);
   }
   if (session.status === 'Closed') {
@@ -2686,6 +2888,9 @@ async function kvPersistSessionWithAttempts(
     }
   }
   await kvPipeline(cmds);
+  const ts = Date.now();
+  cache.sessionMetaAt.set(session.id, ts);
+  cache.sessionFullAt.set(session.id, ts);
 }
 
 async function kvPersistSingleAttempt(
@@ -2693,6 +2898,10 @@ async function kvPersistSingleAttempt(
   addToSessionSet = false
 ): Promise<void> {
   if (!isSharedKvConfigured()) return;
+  invalidateKvAttemptCache(attempt.id);
+  if (addToSessionSet) {
+    invalidateKvSessionCache(attempt.sessionId);
+  }
   const ttl =
     attempt.status === 'submitted'
       ? getKvClosedSessionTtlSeconds()
@@ -2705,6 +2914,9 @@ async function kvPersistSingleAttempt(
     cmds.push(['EXPIRE', kvSessionAttemptsKey(attempt.sessionId), ttl]);
   }
   await kvPipeline(cmds);
+  const cache = getKvCache();
+  cache.attemptAt.set(attempt.id, Date.now());
+  cache.attemptSessionId.set(attempt.id, attempt.sessionId);
 }
 
 export async function listClassroomSessionsAsync(options?: {
@@ -2739,7 +2951,7 @@ export async function createOrStartClassroomSessionAsync(input: {
     await kvHydrateExamActiveSession(targetExamId);
   }
   if (input.preferredSessionId) {
-    await kvSyncSessionAndAttempts(input.preferredSessionId);
+    await kvSyncSessionAndAttempts(input.preferredSessionId, { force: true });
   }
   const result = createOrStartClassroomSession(input);
   if (result.session) {
@@ -2756,7 +2968,7 @@ export async function updateClassroomSessionStatusAsync(
   sessionId: string,
   nextStatus: ClassroomSessionStatus
 ): Promise<{ session?: PublicClassroomSession; error?: string }> {
-  await kvSyncSessionAndAttempts(sessionId);
+  await kvSyncSessionAndAttempts(sessionId, { force: true });
   const result = updateClassroomSessionStatus(sessionId, nextStatus);
   if (result.session) {
     const state = initBackend();
@@ -2777,7 +2989,7 @@ export async function deleteClassroomSessionsByExamIdAsync(input: {
   actorEmail?: string;
   isAdmin?: boolean;
 }): Promise<{ deletedCount: number; error?: string; httpStatus?: number }> {
-  await kvHydrateAllSessions();
+  await kvHydrateAllSessions({ force: true });
   const state = initBackend();
   const matchingSessions = Array.from(state.sessions.values()).filter(
     (s) =>
@@ -2800,7 +3012,7 @@ export async function cleanupClosedClassroomSessionsAsync(input: {
   actorEmail?: string;
   isAdmin?: boolean;
 }): Promise<{ clearedSessions: number; clearedAttempts: number }> {
-  await kvHydrateAllSessions();
+  await kvHydrateAllSessions({ force: true });
   const state = initBackend();
   const normalizedActor = input.actorEmail?.trim().toLowerCase() ?? '';
   const now = Date.now();
@@ -2846,7 +3058,7 @@ export async function stopClassroomSessionEarlyAsync(sessionId: string): Promise
   activityLogs?: Array<{ id: string; timestamp: number; message: string }>;
   error?: string;
 }> {
-  await kvSyncSessionAndAttempts(sessionId);
+  await kvSyncSessionAndAttempts(sessionId, { force: true });
   const result = stopClassroomSessionEarly(sessionId);
   if (!result.error && result.session) {
     const state = initBackend();
@@ -2865,7 +3077,7 @@ export async function toggleSessionResultsPublishedAsync(
   sessionId: string,
   published: boolean
 ): Promise<PublicClassroomSession | null> {
-  await kvSyncSessionAndAttempts(sessionId);
+  await kvSyncSessionAndAttempts(sessionId, { force: true });
   const updated = toggleSessionResultsPublished(sessionId, published);
   if (updated) {
     const state = initBackend();
@@ -2884,7 +3096,7 @@ export async function updateSessionAutoReleaseAsync(
   sessionId: string,
   enabled: boolean
 ): Promise<PublicClassroomSession | null> {
-  await kvSyncSessionAndAttempts(sessionId);
+  await kvSyncSessionAndAttempts(sessionId, { force: true });
   const updated = updateSessionAutoRelease(sessionId, enabled);
   if (updated) {
     const state = initBackend();
@@ -2899,6 +3111,20 @@ export async function updateSessionAutoReleaseAsync(
   return updated;
 }
 
+export async function getSessionOwnerMetaAsync(sessionId: string): Promise<{
+  id: string;
+  teacherEmail?: string;
+  status: ClassroomSessionStatus;
+} | null> {
+  const sess = await kvSyncSessionMetaOnly(sessionId);
+  if (!sess) return null;
+  return {
+    id: sess.id,
+    teacherEmail: sess.teacherEmail,
+    status: sess.status,
+  };
+}
+
 export async function issueDynamicQRTokenAsync(
   sessionId: string,
   options?: { manualRefresh?: boolean; nowMs?: number }
@@ -2910,7 +3136,7 @@ export async function issueDynamicQRTokenAsync(
   session?: PublicClassroomSession;
   error?: string;
 }> {
-  await kvSyncSessionAndAttempts(sessionId);
+  await kvSyncSessionMetaOnly(sessionId, { force: Boolean(options?.manualRefresh) });
   const res = issueDynamicQRToken(sessionId, options);
   if (options?.manualRefresh && res.session) {
     const state = initBackend();
@@ -2939,7 +3165,7 @@ export async function joinSessionWithQRTokenAsync(input: {
   if (token) {
     const parsed = parseSignedQRPayload(token);
     if (parsed?.sessionId) {
-      await kvSyncSessionAndAttempts(parsed.sessionId);
+      await kvSyncSessionAndAttempts(parsed.sessionId, { force: true });
     }
   }
 
@@ -2964,8 +3190,6 @@ export async function getAttemptStateAsync(
   attemptId: string
 ): Promise<PublicStudentAttempt | null> {
   const state = initBackend();
-  const hadInMemoryBefore = state.attempts.has(attemptId);
-
   await kvHydrateAttemptAndSession(attemptId);
   const hydratedBeforeSync = state.attempts.get(attemptId);
   const seenBeforeSync = hydratedBeforeSync?.lastSeenAt ?? 0;
@@ -2974,13 +3198,21 @@ export async function getAttemptStateAsync(
   const result = getAttemptState(attemptId);
   if (result && isSharedKvConfigured()) {
     const after = state.attempts.get(attemptId);
-    if (
-      after &&
-      (!hadInMemoryBefore ||
-        after.status !== statusBeforeSync ||
-        after.lastSeenAt - seenBeforeSync >= 10_000 ||
-        after.status === 'submitted')
-    ) {
+    const heartbeatThresholdMs =
+      after?.status === 'waiting'
+        ? KV_WAITING_HEARTBEAT_WRITE_MS
+        : KV_LIVE_HEARTBEAT_WRITE_MS;
+    const transitionedToSubmitted =
+      after?.status === 'submitted' && statusBeforeSync !== 'submitted';
+    const transitionedStatus =
+      Boolean(after && statusBeforeSync && after.status !== statusBeforeSync);
+    const heartbeatDue =
+      Boolean(
+        after &&
+          after.status !== 'submitted' &&
+          after.lastSeenAt - seenBeforeSync >= heartbeatThresholdMs
+      );
+    if (after && (transitionedToSubmitted || transitionedStatus || heartbeatDue)) {
       await kvPersistSingleAttempt(after, false);
     }
   }
@@ -2995,7 +3227,7 @@ export async function handleAttemptActionAsync(input: {
   violationType?: AntiCheatViolationType;
   violationDetail?: string;
 }): Promise<{ attempt?: PublicStudentAttempt; error?: string; httpStatus?: number }> {
-  await kvHydrateAttemptAndSession(input.attemptId);
+  await kvHydrateAttemptAndSession(input.attemptId, { force: true });
   const res = handleAttemptAction(input);
   if (res.attempt && isSharedKvConfigured()) {
     const state = initBackend();
@@ -3015,7 +3247,7 @@ export async function submitAttemptExplicitlyAsync(
   error?: string;
   httpStatus?: number;
 }> {
-  await kvHydrateAttemptAndSession(attemptId);
+  await kvHydrateAttemptAndSession(attemptId, { force: true });
   const res = submitAttemptExplicitly(attemptId, lastAnswer);
   if (res.attempt && isSharedKvConfigured()) {
     const state = initBackend();
@@ -3034,7 +3266,7 @@ export async function performTeacherAttemptActionAsync(input: {
   action: 'clear_flags' | 'send_warning' | 'force_submit';
   message?: string;
 }): Promise<{ ok?: boolean; error?: string; httpStatus?: number }> {
-  await kvSyncSessionAndAttempts(input.sessionId);
+  await kvSyncSessionAndAttempts(input.sessionId, { force: true });
   const res = performTeacherAttemptAction(input);
   if (res.ok && isSharedKvConfigured()) {
     const state = initBackend();

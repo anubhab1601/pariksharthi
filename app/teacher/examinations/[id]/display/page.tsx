@@ -478,9 +478,9 @@ export default function ClassroomQRDisplayPage() {
       })
     : null;
 
-  // Poll live joined, lobby & submitted counters every 2 seconds (paused when tab is hidden)
+  // Poll live joined, lobby & submitted counters every 5 seconds while open (paused when tab is hidden or session closed)
   useEffect(() => {
-    if (!session?.id) return;
+    if (!session?.id || session.status === 'Closed') return;
     const sessionId = session.id;
     const pollOnce = async () => {
       if (document.visibilityState === 'hidden') return;
@@ -514,10 +514,11 @@ export default function ClassroomQRDisplayPage() {
     };
     const poller = window.setInterval(() => {
       void pollOnce();
-    }, 2000);
+    }, 5000);
     return () => window.clearInterval(poller);
   }, [
     session?.id,
+    session?.status,
     exam,
     authToken,
     updateExamination,

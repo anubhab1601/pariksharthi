@@ -70,7 +70,10 @@ export default function TeacherDashboardPage() {
     };
 
     void loadLiveBoard();
-    const timer = window.setInterval(loadLiveBoard, 5000);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void loadLiveBoard();
+    }, 20000);
     return () => {
       active = false;
       window.clearInterval(timer);

@@ -169,7 +169,7 @@ export default function StrictStudentExamPage() {
     };
   }, [attemptId, syncFromServerAttempt]);
 
-  // Waiting Room poller: poll every 1s so students unlock immediately when faculty clicks Start Live
+  // Waiting Room poller: poll every 4s so students unlock promptly when faculty clicks Start Live without spamming Redis
   useEffect(() => {
     if (!attempt || attempt.status !== 'waiting') return;
     const poll = window.setInterval(async () => {
@@ -184,7 +184,7 @@ export default function StrictStudentExamPage() {
           syncFromServerAttempt(incoming);
         }
       }
-    }, 1000);
+    }, 4000);
     return () => window.clearInterval(poll);
   }, [attempt, attemptId, syncFromServerAttempt]);
 
@@ -240,7 +240,7 @@ export default function StrictStudentExamPage() {
             : incoming
         );
       }
-    }, 4000);
+    }, 15000);
     return () => window.clearInterval(poll);
   }, [attempt?.status, attemptId, examStarted, router, syncFromServerAttempt]);
 

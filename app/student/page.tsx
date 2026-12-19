@@ -72,7 +72,7 @@ export default function StudentDashboardPage() {
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void loadResults();
-    }, 15000);
+    }, 60000);
     return () => {
       active = false;
       document.removeEventListener('visibilitychange', onVisibility);

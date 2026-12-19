@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import QRCode from 'qrcode';
-import { getClassroomSessionDetailsAsync, issueDynamicQRTokenAsync } from '@/lib/exam-backend';
+import { getSessionOwnerMetaAsync, issueDynamicQRTokenAsync } from '@/lib/exam-backend';
 import { verifySessionToken } from '@/lib/auth-backend';
 import { extractAuthTokenFromRequest } from '@/lib/auth-cookie';
 
@@ -22,12 +22,12 @@ export async function POST(
     }
 
     const { sessionId } = await context.params;
-    const details = await getClassroomSessionDetailsAsync(sessionId);
+    const ownerMeta = await getSessionOwnerMetaAsync(sessionId);
     if (
-      details &&
+      ownerMeta &&
       actor.role === 'teacher' &&
-      details.session.teacherEmail &&
-      details.session.teacherEmail.toLowerCase() !== actor.email.toLowerCase()
+      ownerMeta.teacherEmail &&
+      ownerMeta.teacherEmail.toLowerCase() !== actor.email.toLowerCase()
     ) {
       return NextResponse.json(
         { error: 'You do not have permission to generate QR codes for this session.' },

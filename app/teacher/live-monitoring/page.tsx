@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -96,6 +96,7 @@ export default function LiveMonitoringPage() {
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [clockNow, setClockNow] = useState<number>(() => Date.now());
   const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
+  const listFetchAtRef = useRef<number>(0);
 
   const syncServerClockFromSessions = useCallback((list: PublicClassroomSession[]) => {
     const withServerTime = list.find((s) => typeof s.serverNow === 'number');
@@ -106,64 +107,77 @@ export default function LiveMonitoringPage() {
     setClockNow(now);
   }, []);
 
-  const fetchSessionsAndRoster = useCallback(async () => {
-    const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
-    const listRes = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>('/api/sessions', {
-      cache: 'no-store',
-      credentials: 'include',
-      headers,
-    });
-    if (listRes.ok && listRes.data?.sessions) {
-      const nextSessions = listRes.data.sessions;
-      syncServerClockFromSessions(nextSessions);
-      setSessions(nextSessions);
-      if (selectedSessionId) {
-        const selected = nextSessions.find((s) => s.id === selectedSessionId);
-        if (!selected || selected.status === 'Closed') {
-          setSelectedSessionId(null);
-          setSessionStudents([]);
-          setActivityLogs([]);
-          window.dispatchEvent(new Event('pariksharthi:sessions-changed'));
-        }
-      }
-    }
-    setLoading(false);
+  const fetchSessionsAndRoster = useCallback(
+    async (forceList = false) => {
+      const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
+      const nowMs = Date.now();
+      const shouldFetchList =
+        forceList || !selectedSessionId || nowMs - listFetchAtRef.current >= 24_000;
 
-    if (selectedSessionId) {
-      const detRes = await safeFetchJson<{
-        session?: PublicClassroomSession;
-        liveStudents?: LiveSessionStudent[];
-        activityLogs?: Array<{ id: string; timestamp: number; message: string }>;
-      }>(`/api/sessions/${selectedSessionId}`, {
-        cache: 'no-store',
-        credentials: 'include',
-        headers,
-      });
-      if (detRes.ok && detRes.data) {
-        if (detRes.data.session?.serverNow) {
-          setClockOffsetMs(computeClockOffsetMs(detRes.data.session.serverNow, Date.now()));
-          setClockNow(Date.now());
-        }
-        if (detRes.data.session?.status === 'Closed') {
-          setSelectedSessionId(null);
-          setSessionStudents([]);
-          setActivityLogs([]);
-          updateExamination(detRes.data.session.examId, {
-            status: 'Completed',
-            resultsPublished: detRes.data.session.resultsPublished,
-          });
-          window.dispatchEvent(new Event('pariksharthi:sessions-changed'));
-        } else {
-          if (detRes.data.session) {
-            const latestSess = detRes.data.session;
-            setSessions((prev) => prev.map((s) => (s.id === latestSess.id ? latestSess : s)));
+      if (shouldFetchList) {
+        const listRes = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>('/api/sessions', {
+          cache: 'no-store',
+          credentials: 'include',
+          headers,
+        });
+        if (listRes.ok && listRes.data?.sessions) {
+          listFetchAtRef.current = Date.now();
+          const nextSessions = listRes.data.sessions;
+          syncServerClockFromSessions(nextSessions);
+          setSessions(nextSessions);
+          if (selectedSessionId) {
+            const selected = nextSessions.find((s) => s.id === selectedSessionId);
+            if (!selected || selected.status === 'Closed') {
+              listFetchAtRef.current = 0;
+              setSelectedSessionId(null);
+              setSessionStudents([]);
+              setActivityLogs([]);
+              window.dispatchEvent(new Event('pariksharthi:sessions-changed'));
+            }
           }
-          setSessionStudents(detRes.data.liveStudents ?? []);
-          setActivityLogs(detRes.data.activityLogs ?? []);
         }
+        setLoading(false);
       }
-    }
-  }, [selectedSessionId, authToken, updateExamination, syncServerClockFromSessions]);
+
+      if (selectedSessionId) {
+        const detRes = await safeFetchJson<{
+          session?: PublicClassroomSession;
+          liveStudents?: LiveSessionStudent[];
+          activityLogs?: Array<{ id: string; timestamp: number; message: string }>;
+        }>(`/api/sessions/${selectedSessionId}`, {
+          cache: 'no-store',
+          credentials: 'include',
+          headers,
+        });
+        if (detRes.ok && detRes.data) {
+          if (detRes.data.session?.serverNow) {
+            setClockOffsetMs(computeClockOffsetMs(detRes.data.session.serverNow, Date.now()));
+            setClockNow(Date.now());
+          }
+          if (detRes.data.session?.status === 'Closed') {
+            listFetchAtRef.current = 0;
+            setSelectedSessionId(null);
+            setSessionStudents([]);
+            setActivityLogs([]);
+            updateExamination(detRes.data.session.examId, {
+              status: 'Completed',
+              resultsPublished: detRes.data.session.resultsPublished,
+            });
+            window.dispatchEvent(new Event('pariksharthi:sessions-changed'));
+          } else {
+            if (detRes.data.session) {
+              const latestSess = detRes.data.session;
+              setSessions((prev) => prev.map((s) => (s.id === latestSess.id ? latestSess : s)));
+            }
+            setSessionStudents(detRes.data.liveStudents ?? []);
+            setActivityLogs(detRes.data.activityLogs ?? []);
+          }
+        }
+        setLoading(false);
+      }
+    },
+    [selectedSessionId, authToken, updateExamination, syncServerClockFromSessions]
+  );
 
   useEffect(() => {
     const initial = window.setTimeout(() => {
@@ -172,7 +186,7 @@ export default function LiveMonitoringPage() {
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void fetchSessionsAndRoster();
-    }, 3000);
+    }, 8000);
     return () => {
       window.clearTimeout(initial);
       window.clearInterval(interval);
@@ -371,7 +385,7 @@ export default function LiveMonitoringPage() {
           </div>
           <button
             type="button"
-            onClick={() => void fetchSessionsAndRoster()}
+            onClick={() => void fetchSessionsAndRoster(true)}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded border border-outline-variant bg-surface-container-lowest font-label text-xs font-medium text-on-surface hover:border-primary self-start sm:self-auto"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -493,7 +507,10 @@ export default function LiveMonitoringPage() {
       <div>
         <button
           type="button"
-          onClick={() => setSelectedSessionId(null)}
+          onClick={() => {
+            listFetchAtRef.current = 0;
+            setSelectedSessionId(null);
+          }}
           className="inline-flex items-center gap-1.5 text-xs font-medium text-on-surface-variant hover:text-on-surface mb-3"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
@@ -692,7 +709,7 @@ export default function LiveMonitoringPage() {
               </div>
               <button
                 type="button"
-                onClick={() => void fetchSessionsAndRoster()}
+                onClick={() => void fetchSessionsAndRoster(true)}
                 aria-label="Refresh student roster"
                 className="p-1.5 rounded border border-outline-variant text-on-surface-variant hover:text-primary hover:border-primary"
               >

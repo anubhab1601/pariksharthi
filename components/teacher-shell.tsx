@@ -79,6 +79,10 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!authReady || !isTeacher) return;
+    const isRealtimeRoute =
+      pathname?.includes('/display') ||
+      pathname?.includes('/monitor') ||
+      pathname?.includes('/live-monitoring');
     const initial = window.setTimeout(() => {
       void syncActiveSessions();
     }, 0);
@@ -86,10 +90,16 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
       void syncActiveSessions();
     };
     window.addEventListener('pariksharthi:sessions-changed', onSessionsChanged);
+    if (isRealtimeRoute) {
+      return () => {
+        window.clearTimeout(initial);
+        window.removeEventListener('pariksharthi:sessions-changed', onSessionsChanged);
+      };
+    }
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void syncActiveSessions();
-    }, 15000);
+    }, 60000);
     return () => {
       window.clearTimeout(initial);
       window.removeEventListener('pariksharthi:sessions-changed', onSessionsChanged);

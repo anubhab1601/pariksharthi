@@ -72,12 +72,20 @@ export default function ExamResultsPage() {
     };
 
     void loadSessionResults();
-    const timer = window.setInterval(loadSessionResults, 5000);
+    if (session?.status === 'Closed' && session.resultsPublished) {
+      return () => {
+        active = false;
+      };
+    }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void loadSessionResults();
+    }, 15000);
     return () => {
       active = false;
       window.clearInterval(timer);
     };
-  }, [exam?.activeSessionId, targetExamId, authToken]);
+  }, [exam?.activeSessionId, targetExamId, authToken, session?.status, session?.resultsPublished]);
 
   const examResults = useMemo(() => {
     if (liveResults.length > 0) return liveResults;

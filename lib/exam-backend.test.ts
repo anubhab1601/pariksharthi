@@ -11,6 +11,7 @@ import {
   getAttemptStateAsync,
   getClassroomSessionDetails,
   getClassroomSessionDetailsAsync,
+  getSessionOwnerMetaAsync,
   getTeacherStudentResultDetail,
   issueDynamicQRToken,
   issueDynamicQRTokenAsync,
@@ -736,8 +737,10 @@ test('Redis/Upstash storage automatically applies TTLs, purges empty closed sess
     assert.equal(published[0].reviews.length, 1);
     assert.equal(published[0].reviews[0].isCorrect, true);
 
-    // 3. Expired session IDs in index are pruned automatically
+    // 3. Expired session IDs in index are pruned automatically on a fresh cold read
     kvSets.get('prk:v1:exam:sessions-index')?.add('sess-already-expired-in-redis');
+    cleanupExamTestFiles(storeFile);
+    resetExamBackendForTests();
     await listClassroomSessionsAsync({ includeAll: true });
     assert.equal(
       kvSets.get('prk:v1:exam:sessions-index')?.has('sess-already-expired-in-redis') ?? false,
@@ -762,5 +765,167 @@ test('Redis/Upstash storage automatically applies TTLs, purges empty closed sess
     delete process.env.UPSTASH_REDIS_REST_URL;
     delete process.env.UPSTASH_REDIS_REST_TOKEN;
     delete process.env.KV_CLOSED_SESSION_TTL_SECONDS;
+  }
+});
+
+test('Redis command amplification stays minimal for QR rotation and attempt state polling', async () => {
+  const kvStore = new Map<string, string>();
+  const kvSets = new Map<string, Set<string>>();
+  const cmdLog: string[] = [];
+  const originalFetch = globalThis.fetch;
+
+  const execRedisCmd = (cmd: unknown[]) => {
+    const op = String(cmd[0] ?? '').toUpperCase();
+    cmdLog.push(op);
+    if (op === 'GET') {
+      return kvStore.get(String(cmd[1])) ?? null;
+    }
+    if (op === 'SET') {
+      kvStore.set(String(cmd[1]), String(cmd[2]));
+      return 'OK';
+    }
+    if (op === 'EXPIRE') {
+      return 1;
+    }
+    if (op === 'MGET') {
+      return cmd.slice(1).map((k) => kvStore.get(String(k)) ?? null);
+    }
+    if (op === 'DEL') {
+      let n = 0;
+      for (const k of cmd.slice(1)) {
+        const key = String(k);
+        if (kvStore.delete(key) || kvSets.delete(key)) n++;
+      }
+      return n;
+    }
+    if (op === 'SADD') {
+      const key = String(cmd[1]);
+      let set = kvSets.get(key);
+      if (!set) {
+        set = new Set<string>();
+        kvSets.set(key, set);
+      }
+      let added = 0;
+      for (const m of cmd.slice(2)) {
+        const val = String(m);
+        if (!set.has(val)) {
+          set.add(val);
+          added++;
+        }
+      }
+      return added;
+    }
+    if (op === 'SREM') {
+      const set = kvSets.get(String(cmd[1]));
+      if (!set) return 0;
+      let removed = 0;
+      for (const m of cmd.slice(2)) {
+        if (set.delete(String(m))) removed++;
+      }
+      return removed;
+    }
+    if (op === 'SMEMBERS') {
+      const set = kvSets.get(String(cmd[1]));
+      return set ? Array.from(set) : [];
+    }
+    return null;
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url === 'https://mock-kv.upstash.io/pipeline') {
+      const cmds = JSON.parse(String(init?.body ?? '[]')) as unknown[][];
+      return new Response(JSON.stringify(cmds.map((c) => ({ result: execRedisCmd(c) }))), {
+        status: 200,
+      });
+    }
+    if (url === 'https://mock-kv.upstash.io') {
+      const cmd = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+      return new Response(JSON.stringify({ result: execRedisCmd(cmd) }), { status: 200 });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  const storeFile = makeTempExamStoreName();
+  process.env.EXAM_STORE_FILENAME = storeFile;
+  process.env.UPSTASH_REDIS_REST_URL = 'https://mock-kv.upstash.io';
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token';
+  resetExamBackendForTests();
+
+  try {
+    const { exam, questions } = buildSampleExamAndQuestions();
+    const created = await createOrStartClassroomSessionAsync({
+      exam,
+      questions,
+      teacherName: 'Prof. Opt',
+      teacherEmail: 'opt@cgu-odisha.ac.in',
+      status: 'Waiting for Students',
+    });
+    const sessionId = created.session!.id;
+    const qrInit = await issueDynamicQRTokenAsync(sessionId);
+    const joined = await joinSessionWithQRTokenAsync({
+      rawToken: qrInit.token!,
+      studentId: 'stu-opt-1',
+      studentName: 'Kabir Rao',
+      rollNo: '2401000123',
+    });
+    assert.ok(joined.attempt?.id);
+    const attemptId = joined.attempt.id;
+
+    // 1. Cold QR rotation: ownership meta + auto-rotate must issue at most 1 GET and zero SMEMBERS/MGET/SET
+    resetExamBackendForTests();
+    cleanupExamTestFiles(storeFile);
+    cmdLog.length = 0;
+
+    const ownerMeta = await getSessionOwnerMetaAsync(sessionId);
+    assert.equal(ownerMeta?.teacherEmail, 'opt@cgu-odisha.ac.in');
+    const rotated = await issueDynamicQRTokenAsync(sessionId);
+    assert.ok(rotated.token);
+
+    assert.equal(cmdLog.filter((op) => op === 'GET').length, 1);
+    assert.equal(cmdLog.filter((op) => op === 'SMEMBERS').length, 0);
+    assert.equal(cmdLog.filter((op) => op === 'MGET').length, 0);
+    assert.equal(cmdLog.filter((op) => op === 'SET').length, 0);
+
+    // Repeat QR check within cache TTL hits memory cache -> 0 Redis commands
+    cmdLog.length = 0;
+    await getSessionOwnerMetaAsync(sessionId);
+    await issueDynamicQRTokenAsync(sessionId);
+    assert.equal(cmdLog.length, 0);
+
+    // 2. Cold attempt read must NOT write back to Redis, and repeat read within 3s uses cache
+    resetExamBackendForTests();
+    cleanupExamTestFiles(storeFile);
+    cmdLog.length = 0;
+
+    const attemptCold = await getAttemptStateAsync(attemptId);
+    assert.ok(attemptCold);
+    assert.equal(cmdLog.filter((op) => op === 'SET').length, 0);
+
+    cmdLog.length = 0;
+    await getAttemptStateAsync(attemptId);
+    assert.equal(cmdLog.length, 0);
+
+    // 3. Submitted attempt read from a cold instance must NOT trigger repeated SET writes
+    await updateClassroomSessionStatusAsync(sessionId, 'Live');
+    const submittedRes = await submitAttemptExplicitlyAsync(attemptId, {
+      questionId: 'q-test-1',
+      selectedDisplayIndices: [0],
+    });
+    assert.equal(submittedRes.attempt?.status, 'submitted');
+    resetExamBackendForTests();
+    cleanupExamTestFiles(storeFile);
+    cmdLog.length = 0;
+
+    const submittedRead1 = await getAttemptStateAsync(attemptId);
+    assert.equal(submittedRead1?.status, 'submitted');
+    assert.equal(cmdLog.filter((op) => op === 'SET').length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetExamBackendForTests();
+    cleanupExamTestFiles(storeFile);
+    delete process.env.EXAM_STORE_FILENAME;
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
   }
 });

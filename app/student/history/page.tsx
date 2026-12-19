@@ -38,7 +38,7 @@ export default function StudentExaminationHistoryPage() {
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void loadHistory();
-    }, 15000);
+    }, 60000);
     return () => {
       active = false;
       document.removeEventListener('visibilitychange', onVisibility);

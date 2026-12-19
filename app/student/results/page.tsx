@@ -40,7 +40,7 @@ export default function StudentResultsPage() {
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void loadReleased();
-    }, 15000);
+    }, 60000);
     return () => {
       active = false;
       document.removeEventListener('visibilitychange', onVisibility);

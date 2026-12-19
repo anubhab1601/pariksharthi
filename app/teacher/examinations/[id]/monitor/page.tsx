@@ -155,15 +155,20 @@ export default function ExamMonitorPage() {
     const initial = window.setTimeout(() => {
       void fetchLive();
     }, 0);
+    if (session?.status === 'Closed') {
+      return () => {
+        window.clearTimeout(initial);
+      };
+    }
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void fetchLive();
-    }, 3000);
+    }, 8000);
     return () => {
       window.clearTimeout(initial);
       window.clearInterval(timer);
     };
-  }, [fetchLive]);
+  }, [fetchLive, session?.status]);
 
   const isLiveSession = Boolean(session?.status === 'Live' && session?.durationEndAt);
   useEffect(() => {
