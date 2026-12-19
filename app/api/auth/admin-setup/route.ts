@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  claimInitialAdminPersistent,
-  getAdminSetupStatus,
+  claimInitialAdminPersistentAsync,
+  getAdminSetupStatusAsync,
 } from '@/lib/auth-backend';
 import { attachSessionCookie } from '@/lib/auth-cookie';
 
 export async function GET() {
-  return NextResponse.json(getAdminSetupStatus());
+  return NextResponse.json(await getAdminSetupStatusAsync());
 }
 
 export async function POST(req: NextRequest) {
@@ -26,7 +26,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Passwords do not match.' }, { status: 400 });
     }
 
-    const result = await claimInitialAdminPersistent({
+    const result = await claimInitialAdminPersistentAsync({
       email: typeof body.email === 'string' ? body.email : '',
       password: body.password,
       name: typeof body.name === 'string' ? body.name : undefined,

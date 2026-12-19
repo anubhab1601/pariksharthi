@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import QRCode from 'qrcode';
-import { getClassroomSessionDetails, issueDynamicQRToken } from '@/lib/exam-backend';
+import { getClassroomSessionDetailsAsync, issueDynamicQRTokenAsync } from '@/lib/exam-backend';
 import { verifySessionToken } from '@/lib/auth-backend';
 import { extractAuthTokenFromRequest } from '@/lib/auth-cookie';
 
@@ -22,7 +22,7 @@ export async function POST(
     }
 
     const { sessionId } = await context.params;
-    const details = getClassroomSessionDetails(sessionId);
+    const details = await getClassroomSessionDetailsAsync(sessionId);
     if (
       details &&
       actor.role === 'teacher' &&
@@ -35,7 +35,8 @@ export async function POST(
       );
     }
 
-    const issued = issueDynamicQRToken(sessionId);
+    const manualRefresh = req.nextUrl.searchParams.get('manual') === '1';
+    const issued = await issueDynamicQRTokenAsync(sessionId, { manualRefresh });
     if (issued.error || !issued.token) {
       const notFound = /not found/i.test(issued.error ?? '');
       return NextResponse.json(

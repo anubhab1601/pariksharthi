@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAttemptState, handleAttemptAction } from '@/lib/exam-backend';
+import { getAttemptStateAsync, handleAttemptActionAsync } from '@/lib/exam-backend';
 import { AntiCheatViolationType } from '@/lib/types';
 import { verifySessionToken } from '@/lib/auth-backend';
 import { extractAuthTokenFromRequest } from '@/lib/auth-cookie';
@@ -27,7 +27,7 @@ export async function POST(
     }
 
     const { attemptId } = await context.params;
-    const existingAttempt = getAttemptState(attemptId);
+    const existingAttempt = await getAttemptStateAsync(attemptId);
     if (existingAttempt) {
       const isOwner =
         existingAttempt.studentId === actor.id ||
@@ -58,7 +58,7 @@ export async function POST(
         ? body.violationType
         : undefined;
 
-    const result = handleAttemptAction({
+    const result = await handleAttemptActionAsync({
       attemptId,
       questionId: body.questionId,
       selectedDisplayIndices: body.selectedDisplayIndices,

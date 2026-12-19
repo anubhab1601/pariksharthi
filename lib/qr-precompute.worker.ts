@@ -6,6 +6,7 @@ export interface QrWorkerRequest {
   sessionId: string;
   origin: string;
   authToken?: string | null;
+  manualRefresh?: boolean;
 }
 
 export interface QrWorkerResponse {
@@ -37,9 +38,10 @@ interface WorkerScopeMinimal {
 const workerScope = globalThis as unknown as WorkerScopeMinimal;
 
 workerScope.addEventListener('message', async (event: MessageEvent<QrWorkerRequest>) => {
-  const { requestId, sessionId, origin, authToken } = event.data;
+  const { requestId, sessionId, origin, authToken, manualRefresh } = event.data;
   try {
-    const res = await fetch(`${origin}/api/sessions/${sessionId}/qr?tokenOnly=1`, {
+    const manualQuery = manualRefresh ? '&manual=1' : '';
+    const res = await fetch(`${origin}/api/sessions/${sessionId}/qr?tokenOnly=1${manualQuery}`, {
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
@@ -80,7 +82,7 @@ workerScope.addEventListener('message', async (event: MessageEvent<QrWorkerReque
         token: data.token,
         joinUrl: data.joinUrl,
         qrDataUrl: rendered.qrDataUrl || data.qrDataUrl || '',
-        expiresAt: data.expiresAt ?? Date.now() + 45_000,
+        expiresAt: data.expiresAt ?? Date.now() + 12_000,
         serverNow: data.serverNow ?? Date.now(),
         ttlSeconds: data.ttlSeconds ?? 10,
         session: data.session,

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  changeAuthenticatedPasswordPersistent,
+  changeAuthenticatedPasswordPersistentAsync,
   verifySessionToken,
 } from '@/lib/auth-backend';
 import { extractAuthTokenFromRequest, verifyCookieCsrf } from '@/lib/auth-cookie';
@@ -30,7 +30,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'New passwords do not match.' }, { status: 400 });
     }
 
-    const result = await changeAuthenticatedPasswordPersistent({
+    const result = await changeAuthenticatedPasswordPersistentAsync({
       actor,
       currentPassword: typeof body.currentPassword === 'string' ? body.currentPassword : '',
       newPassword: body.newPassword,

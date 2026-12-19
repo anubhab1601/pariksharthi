@@ -1,10 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  getClassroomSessionDetails,
-  stopClassroomSessionEarly,
-  toggleSessionResultsPublished,
-  updateClassroomSessionStatus,
-  updateSessionAutoRelease,
+  getClassroomSessionDetailsAsync,
+  stopClassroomSessionEarlyAsync,
+  toggleSessionResultsPublishedAsync,
+  updateClassroomSessionStatusAsync,
+  updateSessionAutoReleaseAsync,
 } from '@/lib/exam-backend';
 import { ClassroomSessionStatus } from '@/lib/types';
 import { verifySessionToken } from '@/lib/auth-backend';
@@ -28,7 +28,7 @@ export async function GET(
     }
 
     const { sessionId } = await context.params;
-    const details = getClassroomSessionDetails(sessionId);
+    const details = await getClassroomSessionDetailsAsync(sessionId);
     if (!details) {
       return NextResponse.json({ error: 'Classroom session not found.' }, { status: 404 });
     }
@@ -72,7 +72,7 @@ export async function PATCH(
     }
 
     const { sessionId } = await context.params;
-    const existing = getClassroomSessionDetails(sessionId);
+    const existing = await getClassroomSessionDetailsAsync(sessionId);
     if (!existing) {
       return NextResponse.json({ error: 'Classroom session not found.' }, { status: 404 });
     }
@@ -95,7 +95,7 @@ export async function PATCH(
     };
 
     if (body.stopEarly || body.status === 'Closed') {
-      const stopped = stopClassroomSessionEarly(sessionId);
+      const stopped = await stopClassroomSessionEarlyAsync(sessionId);
       if (stopped.error || !stopped.session) {
         return NextResponse.json(
           { error: stopped.error ?? 'Classroom session not found.' },
@@ -112,21 +112,21 @@ export async function PATCH(
     let latestSession = null;
 
     if (typeof body.autoReleaseResultsOnEnd === 'boolean') {
-      latestSession = updateSessionAutoRelease(sessionId, body.autoReleaseResultsOnEnd);
+      latestSession = await updateSessionAutoReleaseAsync(sessionId, body.autoReleaseResultsOnEnd);
       if (!latestSession) {
         return NextResponse.json({ error: 'Classroom session not found.' }, { status: 404 });
       }
     }
 
     if (typeof body.resultsPublished === 'boolean') {
-      latestSession = toggleSessionResultsPublished(sessionId, body.resultsPublished);
+      latestSession = await toggleSessionResultsPublishedAsync(sessionId, body.resultsPublished);
       if (!latestSession) {
         return NextResponse.json({ error: 'Classroom session not found.' }, { status: 404 });
       }
     }
 
     if (body.status === 'Waiting for Students' || body.status === 'Live') {
-      const updated = updateClassroomSessionStatus(sessionId, body.status);
+      const updated = await updateClassroomSessionStatusAsync(sessionId, body.status);
       if (updated.error || !updated.session) {
         return NextResponse.json(
           { error: updated.error ?? 'Failed to update session status.' },

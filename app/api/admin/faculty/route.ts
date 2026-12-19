@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  createFacultyAccountByAdminPersistent,
-  listAllManagedUsers,
-  updateManagedUserByAdmin,
+  createFacultyAccountByAdminPersistentKv,
+  listAllManagedUsersAsync,
+  updateManagedUserByAdminAsync,
   verifySessionToken,
 } from '@/lib/auth-backend';
 import { extractAuthTokenFromRequest, verifyCookieCsrf } from '@/lib/auth-cookie';
@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
   const auth = requireAdmin(req);
   if (auth.error) return auth.error;
 
-  const faculty = listAllManagedUsers().filter((u) => u.role === 'teacher');
+  const faculty = (await listAllManagedUsersAsync()).filter((u) => u.role === 'teacher');
   return NextResponse.json({ faculty });
 }
 
@@ -44,7 +44,7 @@ export async function POST(req: NextRequest) {
       department?: string;
     };
 
-    const result = await createFacultyAccountByAdminPersistent({
+    const result = await createFacultyAccountByAdminPersistentKv({
       name: typeof body.name === 'string' ? body.name : '',
       email: typeof body.email === 'string' ? body.email : '',
       password: typeof body.password === 'string' ? body.password : '',
@@ -93,7 +93,7 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid update request.' }, { status: 400 });
     }
 
-    const result = updateManagedUserByAdmin({
+    const result = await updateManagedUserByAdminAsync({
       userId: body.userId,
       action: body.action,
       newPassword: typeof body.newPassword === 'string' ? body.newPassword : undefined,

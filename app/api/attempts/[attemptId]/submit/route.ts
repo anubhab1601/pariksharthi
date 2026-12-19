@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAttemptState, submitAttemptExplicitly } from '@/lib/exam-backend';
+import { getAttemptStateAsync, submitAttemptExplicitlyAsync } from '@/lib/exam-backend';
 import { verifySessionToken } from '@/lib/auth-backend';
 import { extractAuthTokenFromRequest } from '@/lib/auth-cookie';
 
@@ -17,7 +17,7 @@ export async function POST(
   }
 
   const { attemptId } = await context.params;
-  const existingAttempt = getAttemptState(attemptId);
+  const existingAttempt = await getAttemptStateAsync(attemptId);
   if (existingAttempt) {
     const isOwner =
       existingAttempt.studentId === actor.id ||
@@ -48,7 +48,7 @@ export async function POST(
     // Optional body; proceed with submission
   }
 
-  const result = submitAttemptExplicitly(attemptId, lastAnswer);
+  const result = await submitAttemptExplicitlyAsync(attemptId, lastAnswer);
   if (result.error || !result.attempt) {
     return NextResponse.json(
       { error: result.error ?? 'Failed to submit examination.' },

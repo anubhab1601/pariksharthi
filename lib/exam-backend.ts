@@ -11,6 +11,16 @@ import {
 } from './candidate-label';
 import { findStudentIdentityFromAccount } from './auth-backend';
 import {
+  isSharedKvConfigured,
+  kvDelKeys,
+  kvGetString,
+  kvMGetStrings,
+  kvPipeline,
+  kvSMembers,
+  kvSRem,
+  kvSetString,
+} from './shared-kv';
+import {
   AntiCheatViolationType,
   ClassroomSessionStatus,
   Examination,
@@ -24,6 +34,20 @@ import {
   StudentHistoryRecord,
   StudentPublishedResultItem,
 } from './types';
+
+export const QR_DISPLAY_TTL_SECONDS = 10;
+// Visual QR rotates every 10s; allow only 2s total scan-to-server margin so shared screenshots expire immediately after the 10s classroom window
+export const QR_MAX_ACCEPTANCE_MS = 12_000;
+const WAITING_DISCONNECT_GRACE_MS = 180_000;
+// Automatically expire Redis/KV classroom session data to stay well inside free-tier storage/bandwidth limits
+export const KV_ACTIVE_SESSION_TTL_SECONDS = 24 * 60 * 60; // 24 hours safety TTL for live/abandoned sessions
+export function getKvClosedSessionTtlSeconds(): number {
+  const configured = Number(process.env.KV_CLOSED_SESSION_TTL_SECONDS || 0);
+  if (Number.isFinite(configured) && configured >= 60) {
+    return Math.floor(configured);
+  }
+  return 24 * 60 * 60; // 24 hours after exam closes
+}
 
 interface StoredQRTokenRecord {
   tokenHash: string;
@@ -104,6 +128,7 @@ interface StoredClassroomSession {
   createdAt: number;
   liveStartedAt: number | null;
   durationEndAt: number | null;
+  qrValidAfterMs?: number;
   attemptIds: string[];
   activityLogs: Array<{ id: string; timestamp: number; message: string }>;
 }
@@ -312,7 +337,7 @@ export function extractQRToken(rawInput: string): string | null {
 function evaluateSessionAutoRelease(
   session: StoredClassroomSession,
   now: number
-): void {
+): boolean {
   const state = initBackend();
   let mutated = false;
 
@@ -323,8 +348,12 @@ function evaluateSessionAutoRelease(
     now >= session.durationEndAt
   ) {
     session.status = 'Closed';
+    session.qrValidAfterMs = now + 1;
     session.exam = { ...session.exam, status: 'Completed' };
     state.exams.set(session.exam.id, session.exam);
+    if (state.activeSessionByExamId.get(session.exam.id) === session.id) {
+      state.activeSessionByExamId.delete(session.exam.id);
+    }
     for (const rec of state.qrTokens.values()) {
       if (rec.sessionId === session.id && rec.expiresAt > now) {
         rec.expiresAt = now - 1;
@@ -344,13 +373,17 @@ function evaluateSessionAutoRelease(
     mutated = true;
   }
 
+  if (session.activityLogs.length > 30) {
+    session.activityLogs = session.activityLogs.slice(0, 30);
+  }
+
   if (session.exam.resultsPublished) {
     if (mutated) persistBackendState(state);
-    return;
+    return mutated;
   }
   if (!session.exam.autoReleaseResultsOnEnd) {
     if (mutated) persistBackendState(state);
-    return;
+    return mutated;
   }
 
   const durationElapsed = session.durationEndAt !== null && now >= session.durationEndAt;
@@ -369,12 +402,16 @@ function evaluateSessionAutoRelease(
       timestamp: now,
       message: `Results auto-released to students upon completion of ${session.exam.title}.`,
     });
+    if (session.activityLogs.length > 30) {
+      session.activityLogs = session.activityLogs.slice(0, 30);
+    }
     mutated = true;
   }
 
   if (mutated) {
     persistBackendState(state);
   }
+  return mutated;
 }
 
 function getAttemptLiveStatus(
@@ -383,7 +420,7 @@ function getAttemptLiveStatus(
 ): LiveSessionStudent['status'] {
   if (attempt.status === 'submitted') return 'Submitted';
   if (attempt.status === 'waiting') {
-    if (now - attempt.lastSeenAt > 45_000) return 'Disconnected';
+    if (now - attempt.lastSeenAt > WAITING_DISCONNECT_GRACE_MS) return 'Disconnected';
     return 'Waiting';
   }
   if (now - attempt.lastSeenAt > 45_000) return 'Disconnected';
@@ -407,8 +444,12 @@ function toPublicSession(session: StoredClassroomSession): PublicClassroomSessio
     if (!a) continue;
     syncAttemptTimersInternal(a, session, now);
     const liveStatus = getAttemptLiveStatus(a, now);
-    if (liveStatus === 'Waiting') {
+    if (a.status === 'waiting') {
+      // Every non-submitted joined student waiting for Start Live stays counted in the lobby total
       waitingCount += 1;
+      if (liveStatus === 'Disconnected') {
+        disconnectedCount += 1;
+      }
     } else if (liveStatus === 'Submitted') {
       submittedCount += 1;
     } else if (liveStatus === 'Disconnected') {
@@ -541,7 +582,11 @@ export function getClassroomSessionDetails(sessionId: string): {
           ? 'No heartbeat'
           : `Q${attempt.currentQuestionIndex + 1}`,
       answeredCount,
-      totalQuestions: attempt.orderedQuestions.length,
+      totalQuestions:
+        attempt.orderedQuestions.length ||
+        attempt.receipt?.totalQuestions ||
+        attempt.result?.questionReviews.length ||
+        0,
       violationsCount: attempt.violationsCount,
       maxTabWarnings: attempt.maxTabWarnings,
       events: attempt.events,
@@ -576,6 +621,7 @@ export function createOrStartClassroomSession(input: {
   exam?: Examination;
   questions?: Question[];
   examId?: string;
+  preferredSessionId?: string;
   teacherName?: string;
   teacherEmail?: string;
   status?: ClassroomSessionStatus;
@@ -634,7 +680,20 @@ export function createOrStartClassroomSession(input: {
   }
 
   const now = Date.now();
-  const sessionId = `sess-${exam.id}-${now.toString(36)}`;
+  const preferredId = input.preferredSessionId?.trim();
+  const safePreferredId =
+    preferredId && /^[a-zA-Z0-9_-]{4,128}$/.test(preferredId) ? preferredId : null;
+  if (safePreferredId) {
+    const byPreferred = state.sessions.get(safePreferredId);
+    if (byPreferred && byPreferred.status !== 'Closed') {
+      return { session: toPublicSession(byPreferred) };
+    }
+  }
+  const cleanExamSlug = exam.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'exam';
+  const sessionId =
+    safePreferredId && !state.sessions.has(safePreferredId)
+      ? safePreferredId
+      : `sess-${cleanExamSlug}-${now.toString(36)}`;
   const initialStatus: ClassroomSessionStatus = input.status ?? 'Waiting for Students';
   const durationMs = Math.max(1, exam.durationMinutes) * 60 * 1000;
   const normalizedExam: Examination = {
@@ -753,6 +812,7 @@ export function updateClassroomSessionStatus(
     });
   } else if (nextStatus === 'Closed') {
     session.durationEndAt = session.durationEndAt ? Math.min(session.durationEndAt, now) : now;
+    session.qrValidAfterMs = now + 1;
     session.exam = { ...session.exam, status: 'Completed' };
     state.exams.set(session.exam.id, session.exam);
     session.activityLogs.unshift({
@@ -834,6 +894,7 @@ export function stopClassroomSessionEarly(sessionId: string): {
   const now = Date.now();
   session.status = 'Closed';
   session.durationEndAt = session.durationEndAt !== null ? Math.min(session.durationEndAt, now) : now;
+  session.qrValidAfterMs = now + 1;
   session.exam = { ...session.exam, status: 'Completed' };
   state.exams.set(session.exam.id, session.exam);
 
@@ -1027,28 +1088,41 @@ export function listPublishedResultsForStudent(
       }
       seenAttemptIds.add(aId);
 
-      const reviews = attempt.orderedQuestions.map((q) => {
-        const rev = attempt.result?.questionReviews.find((r) => r.questionId === q.id);
-        const correctText = q.correctOriginalIndices
-          .map((origIdx) => {
-            const dispIdx = q.optionPermutation.indexOf(origIdx);
-            return dispIdx >= 0 ? q.options[dispIdx] : '';
-          })
-          .filter(Boolean)
-          .join(', ');
+      const reviews =
+        attempt.orderedQuestions.length > 0
+          ? attempt.orderedQuestions.map((q) => {
+              const rev = attempt.result?.questionReviews.find((r) => r.questionId === q.id);
+              const correctText = q.correctOriginalIndices
+                .map((origIdx) => {
+                  const dispIdx = q.optionPermutation.indexOf(origIdx);
+                  return dispIdx >= 0 ? q.options[dispIdx] : '';
+                })
+                .filter(Boolean)
+                .join(', ');
 
-        return {
-          questionId: q.id,
-          questionNumber: q.orderNumber,
-          prompt: q.text,
-          studentAnswer: rev?.studentAnswer ?? 'Unanswered',
-          correctAnswer: correctText || '—',
-          isCorrect: Boolean(rev?.isCorrect),
-          marksAwarded: rev?.marksAwarded ?? 0,
-          maxMarks: q.marks,
-          explanation: q.explanation,
-        };
-      });
+              return {
+                questionId: q.id,
+                questionNumber: q.orderNumber,
+                prompt: q.text,
+                studentAnswer: rev?.studentAnswer ?? 'Unanswered',
+                correctAnswer: correctText || '—',
+                isCorrect: Boolean(rev?.isCorrect),
+                marksAwarded: rev?.marksAwarded ?? 0,
+                maxMarks: q.marks,
+                explanation: q.explanation,
+              };
+            })
+          : attempt.result.questionReviews.map((rev) => ({
+              questionId: rev.questionId,
+              questionNumber: rev.questionNumber,
+              prompt: rev.prompt,
+              studentAnswer: rev.studentAnswer,
+              correctAnswer: rev.correctAnswer || '—',
+              isCorrect: Boolean(rev.isCorrect),
+              marksAwarded: rev.marksAwarded,
+              maxMarks: rev.maxMarks,
+              explanation: rev.explanation,
+            }));
 
       publishedItems.push({
         id: attempt.result.id,
@@ -1117,7 +1191,10 @@ export function listStudentAttemptHistory(
   return historyItems.sort((a, b) => (b.submittedAtMs ?? 0) - (a.submittedAtMs ?? 0));
 }
 
-export function issueDynamicQRToken(sessionId: string): {
+export function issueDynamicQRToken(
+  sessionId: string,
+  options?: { manualRefresh?: boolean; nowMs?: number }
+): {
   token?: string;
   expiresAt?: number;
   serverNow?: number;
@@ -1134,17 +1211,21 @@ export function issueDynamicQRToken(sessionId: string): {
     return { error: 'Cannot issue QR tokens for a closed classroom session.' };
   }
 
-  const now = Date.now();
-  // Prune tokens older than 10 minutes to bound memory while preserving recent expired check messages
+  const now = options?.nowMs ?? Date.now();
+  // Prune expired tokens from memory cache
   for (const [hash, rec] of state.qrTokens.entries()) {
-    if (now - rec.expiresAt > 10 * 60 * 1000) {
+    if (now - rec.expiresAt > 2 * 60 * 1000) {
       state.qrTokens.delete(hash);
     }
   }
 
+  if (options?.manualRefresh) {
+    // Manual QR refresh by faculty immediately revokes previously displayed QR codes
+    session.qrValidAfterMs = now;
+  }
+
   const nonce = crypto.randomBytes(16).toString('base64url');
-  // Visual QR rotates every 10s on projector; allow a 45s server acceptance window so camera scan + browser load never falsely expires
-  const expiresAt = now + 45_000;
+  const expiresAt = now + QR_MAX_ACCEPTANCE_MS;
   const payload = `${session.id}.${now}.${nonce}`;
   const sig = crypto.createHmac('sha256', state.hmacSecret).update(payload).digest('base64url');
   const token = `${payload}.${sig}`;
@@ -1164,7 +1245,7 @@ export function issueDynamicQRToken(sessionId: string): {
     token,
     expiresAt,
     serverNow: now,
-    ttlSeconds: 10,
+    ttlSeconds: QR_DISPLAY_TTL_SECONDS,
     session: toPublicSession(session),
   };
 }
@@ -1200,14 +1281,27 @@ function verifyTokenSignature(token: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+function parseSignedQRPayload(token: string): { sessionId: string; issuedAt: number } | null {
+  const parts = token.split('.');
+  if (parts.length !== 4) return null;
+  const [sessionId, issuedAtStr] = parts;
+  const issuedAt = Number(issuedAtStr);
+  if (!sessionId || !Number.isFinite(issuedAt) || issuedAt <= 0) {
+    return null;
+  }
+  return { sessionId, issuedAt };
+}
+
 export function joinSessionWithQRToken(input: {
   rawToken: string;
   studentId: string;
   studentName: string;
   rollNo: string;
   clientKey?: string;
+  nowMs?: number;
 }): {
   attempt?: PublicStudentAttempt;
+  isNewAttempt?: boolean;
   error?: string;
   code?: string;
   httpStatus?: number;
@@ -1231,30 +1325,50 @@ export function joinSessionWithQRToken(input: {
     };
   }
 
+  const parsedPayload = parseSignedQRPayload(token);
+  if (!parsedPayload) {
+    return {
+      code: 'QR_INVALID',
+      error: 'Invalid classroom QR code. Please scan the live QR code displayed by your teacher.',
+      httpStatus: 400,
+    };
+  }
+
+  const now = input.nowMs ?? Date.now();
+  if (parsedPayload.issuedAt > now + 5_000) {
+    return {
+      code: 'QR_INVALID',
+      error: 'Invalid classroom QR timestamp. Please scan the live QR code displayed by your teacher.',
+      httpStatus: 400,
+    };
+  }
+
   const tokenHash = hashToken(token);
   const record = state.qrTokens.get(tokenHash);
-  if (!record) {
+  // Enforce strict 12s limit (10s display + 2s network allowance) from HMAC-signed issuedAt across ALL instances
+  const effectiveExpiresAt = record
+    ? Math.min(record.expiresAt, parsedPayload.issuedAt + QR_MAX_ACCEPTANCE_MS)
+    : parsedPayload.issuedAt + QR_MAX_ACCEPTANCE_MS;
+
+  if (now > effectiveExpiresAt) {
     return {
       code: 'QR_EXPIRED',
-      error: 'QR code expired. Please scan the latest QR code displayed in your classroom.',
+      error: 'QR code expired (10s window elapsed). Please scan the latest QR code displayed in your classroom.',
       httpStatus: 410,
     };
   }
 
-  const now = Date.now();
-  if (now > record.expiresAt) {
+  const session = state.sessions.get(parsedPayload.sessionId);
+  if (!session) {
     return {
-      code: 'QR_EXPIRED',
-      error: 'QR code expired. Please scan the latest QR code displayed in your classroom.',
-      httpStatus: 410,
+      code: 'SESSION_NOT_FOUND',
+      error: 'Classroom session not found. Please ask your teacher to refresh the classroom QR display.',
+      httpStatus: 404,
     };
   }
 
-  const session = state.sessions.get(record.sessionId);
-  if (session) {
-    evaluateSessionAutoRelease(session, now);
-  }
-  if (!session || session.status === 'Closed') {
+  evaluateSessionAutoRelease(session, now);
+  if (session.status === 'Closed') {
     return {
       code: 'SESSION_CLOSED',
       error: 'This classroom examination session has ended and is no longer accepting entries.',
@@ -1262,8 +1376,18 @@ export function joinSessionWithQRToken(input: {
     };
   }
 
-  // Record latest scanner for audit; allow all classroom students to scan the same active rotating QR during its short window
-  record.consumedByStudentId = input.studentId;
+  if (session.qrValidAfterMs && parsedPayload.issuedAt < session.qrValidAfterMs) {
+    return {
+      code: 'QR_EXPIRED',
+      error: 'QR code expired. Please scan the latest QR code displayed in your classroom.',
+      httpStatus: 410,
+    };
+  }
+
+  // Record latest scanner for audit; allow classroom students to scan the active rotating QR during its 10s window
+  if (record) {
+    record.consumedByStudentId = input.studentId;
+  }
 
   // Check for existing attempt by the same student in this session
   const inputRollNormalized = input.rollNo.trim().toLowerCase();
@@ -1394,7 +1518,7 @@ export function joinSessionWithQRToken(input: {
   });
   persistBackendState(state);
 
-  return { attempt: toPublicAttempt(attempt, now) };
+  return { attempt: toPublicAttempt(attempt, now), isNewAttempt: true };
 }
 
 function finalizeAndGradeAttempt(
@@ -1535,7 +1659,24 @@ function syncAttemptTimersInternal(
   session: StoredClassroomSession | undefined,
   now: number
 ): void {
-  if (attempt.status === 'submitted' || attempt.status === 'waiting') return;
+  if (attempt.status === 'submitted') return;
+
+  if (
+    attempt.status === 'waiting' &&
+    session?.status === 'Live' &&
+    session.durationEndAt !== null
+  ) {
+    const firstQMs =
+      (attempt.orderedQuestions[attempt.currentQuestionIndex]?.timeLimitSeconds ?? 60) * 1000;
+    attempt.status = 'in_progress';
+    attempt.startedAt = session.liveStartedAt ?? now;
+    attempt.lastSeenAt = now;
+    attempt.examDeadline = session.durationEndAt;
+    attempt.questionStartedAt = now;
+    attempt.questionDeadline = Math.min(session.durationEndAt, now + firstQMs);
+  }
+
+  if (attempt.status === 'waiting') return;
 
   if (session?.status === 'Live' && session.durationEndAt !== null) {
     attempt.examDeadline = session.durationEndAt;
@@ -1641,7 +1782,11 @@ function toPublicAttempt(attempt: StoredStudentAttempt, now: number): PublicStud
     status: attempt.status,
     sessionStatus: session?.status,
     currentQuestionIndex: attempt.currentQuestionIndex,
-    totalQuestions: attempt.orderedQuestions.length,
+    totalQuestions:
+      attempt.orderedQuestions.length ||
+      attempt.receipt?.totalQuestions ||
+      attempt.result?.questionReviews.length ||
+      0,
     totalMarks: attempt.totalMarks,
     negativeMarking: attempt.negativeMarking,
     negativeMarksValue: attempt.negativeMarksValue,
@@ -2104,29 +2249,32 @@ export function getTeacherStudentResultDetail(input: {
     };
   }
 
-  const enrichedReviews = matchedAttempt.orderedQuestions.map((q) => {
-    const existing = matchedAttempt!.result!.questionReviews.find((r) => r.questionId === q.id);
-    const correctAnswerText = q.correctOriginalIndices
-      .map((origIdx) => {
-        const dispIdx = q.optionPermutation.indexOf(origIdx);
-        return dispIdx >= 0 ? q.options[dispIdx] : '';
-      })
-      .filter(Boolean)
-      .join(', ');
+  const enrichedReviews =
+    matchedAttempt.orderedQuestions.length > 0
+      ? matchedAttempt.orderedQuestions.map((q) => {
+          const existing = matchedAttempt!.result!.questionReviews.find((r) => r.questionId === q.id);
+          const correctAnswerText = q.correctOriginalIndices
+            .map((origIdx) => {
+              const dispIdx = q.optionPermutation.indexOf(origIdx);
+              return dispIdx >= 0 ? q.options[dispIdx] : '';
+            })
+            .filter(Boolean)
+            .join(', ');
 
-    return {
-      questionId: q.id,
-      questionNumber: q.orderNumber,
-      type: q.type,
-      prompt: q.text,
-      studentAnswer: existing?.studentAnswer ?? 'Unanswered',
-      correctAnswer: existing?.correctAnswer ?? (correctAnswerText || '—'),
-      explanation: existing?.explanation ?? q.explanation,
-      isCorrect: existing?.isCorrect ?? false,
-      marksAwarded: existing?.marksAwarded ?? 0,
-      maxMarks: q.marks,
-    };
-  });
+          return {
+            questionId: q.id,
+            questionNumber: q.orderNumber,
+            type: q.type,
+            prompt: q.text,
+            studentAnswer: existing?.studentAnswer ?? 'Unanswered',
+            correctAnswer: existing?.correctAnswer ?? (correctAnswerText || '—'),
+            explanation: existing?.explanation ?? q.explanation,
+            isCorrect: existing?.isCorrect ?? false,
+            marksAwarded: existing?.marksAwarded ?? 0,
+            maxMarks: q.marks,
+          };
+        })
+      : matchedAttempt.result.questionReviews;
 
   return {
     found: true,
@@ -2213,4 +2361,778 @@ export function updateTeacherStudentResultEvaluation(input: {
   }
   return { ok: false, error: 'Student result record not found.' };
 }
+
+// ============================================================================
+// Granular Multi-Instance Shared KV Synchronization Layer (Vercel Serverless)
+// ============================================================================
+
+const KV_SESSIONS_INDEX = 'prk:v1:exam:sessions-index';
+const kvSessionKey = (sessionId: string) => `prk:v1:exam:session:${sessionId}`;
+const kvSessionAttemptsKey = (sessionId: string) => `prk:v1:exam:session-attempts:${sessionId}`;
+const kvExamActiveKey = (examId: string) => `prk:v1:exam:active:${examId}`;
+const kvAttemptKey = (attemptId: string) => `prk:v1:exam:attempt:${attemptId}`;
+
+function mergeSessionIntoState(
+  state: BackendState,
+  rawSession: StoredClassroomSession,
+  kvAttemptIds: string[],
+  rawAttempts: Array<StoredStudentAttempt | null>
+): StoredClassroomSession {
+  const mergedAttemptIds = Array.from(
+    new Set([...(rawSession.attemptIds ?? []), ...kvAttemptIds])
+  );
+  const session: StoredClassroomSession = {
+    ...rawSession,
+    attemptIds: mergedAttemptIds,
+    activityLogs: Array.isArray(rawSession.activityLogs) ? rawSession.activityLogs : [],
+    questions: Array.isArray(rawSession.questions) ? rawSession.questions : [],
+    perQuestionSeconds: rawSession.perQuestionSeconds ?? {},
+  };
+
+  for (const att of rawAttempts) {
+    if (att && att.id) {
+      state.attempts.set(att.id, att);
+    }
+  }
+
+  state.sessions.set(session.id, session);
+  state.exams.set(session.exam.id, session.exam);
+  for (const q of session.questions) {
+    state.questions.set(q.id, q);
+  }
+  if (session.status !== 'Closed') {
+    state.activeSessionByExamId.set(session.exam.id, session.id);
+  }
+  return session;
+}
+
+function serializeAttemptForKv(attempt: StoredStudentAttempt): string {
+  // Submitted attempts already capture full prompts, answers, explanations, and scores inside result.questionReviews;
+  // omit duplicated orderedQuestions snapshots in Redis to slash storage and bandwidth usage.
+  if (attempt.status === 'submitted' && attempt.result && attempt.orderedQuestions.length > 0) {
+    return JSON.stringify({
+      ...attempt,
+      orderedQuestions: [],
+    });
+  }
+  return JSON.stringify(attempt);
+}
+
+function serializeSessionForKv(session: StoredClassroomSession): string {
+  const cappedLogs = Array.isArray(session.activityLogs)
+    ? session.activityLogs.slice(0, 25)
+    : [];
+  // Once closed and graded, attempts hold questionReviews, so drop duplicate session question bank bloat from KV
+  if (session.status === 'Closed' && session.questions.length > 0) {
+    return JSON.stringify({
+      ...session,
+      questions: [],
+      activityLogs: cappedLogs,
+    });
+  }
+  return JSON.stringify({
+    ...session,
+    activityLogs: cappedLogs,
+  });
+}
+
+async function kvDeleteSessionKeys(session: StoredClassroomSession): Promise<void> {
+  if (!isSharedKvConfigured()) return;
+  await kvSRem(KV_SESSIONS_INDEX, session.id);
+  await kvDelKeys(
+    kvSessionKey(session.id),
+    kvSessionAttemptsKey(session.id),
+    kvExamActiveKey(session.exam.id),
+    ...session.attemptIds.map(kvAttemptKey)
+  );
+}
+
+async function kvSyncSessionAndAttempts(sessionId: string): Promise<StoredClassroomSession | null> {
+  const state = initBackend();
+  if (!isSharedKvConfigured()) {
+    return state.sessions.get(sessionId) ?? null;
+  }
+
+  const pipe = await kvPipeline([
+    ['GET', kvSessionKey(sessionId)],
+    ['SMEMBERS', kvSessionAttemptsKey(sessionId)],
+  ]);
+
+  const rawSessionStr = pipe && typeof pipe[0] === 'string' ? pipe[0] : null;
+  if (!rawSessionStr) {
+    return state.sessions.get(sessionId) ?? null;
+  }
+
+  let parsedSession: StoredClassroomSession;
+  try {
+    parsedSession = JSON.parse(rawSessionStr) as StoredClassroomSession;
+  } catch {
+    return state.sessions.get(sessionId) ?? null;
+  }
+
+  const kvAttemptIds = Array.isArray(pipe?.[1])
+    ? (pipe[1] as unknown[]).filter((v): v is string => typeof v === 'string')
+    : [];
+  const allAttemptIds = Array.from(
+    new Set([...(parsedSession.attemptIds ?? []), ...kvAttemptIds])
+  );
+
+  let attemptObjects: Array<StoredStudentAttempt | null> = [];
+  if (allAttemptIds.length > 0) {
+    const rawAttempts = await kvMGetStrings(allAttemptIds.map(kvAttemptKey));
+    attemptObjects = rawAttempts.map((raw) => {
+      if (!raw) return null;
+      try {
+        return JSON.parse(raw) as StoredStudentAttempt;
+      } catch {
+        return null;
+      }
+    });
+  }
+
+  const merged = mergeSessionIntoState(state, parsedSession, kvAttemptIds, attemptObjects);
+  const mutated = evaluateSessionAutoRelease(merged, Date.now());
+  persistBackendState(state);
+
+  if (mutated && merged.status === 'Closed') {
+    const attList = merged.attemptIds
+      .map((id) => state.attempts.get(id))
+      .filter((a): a is StoredStudentAttempt => Boolean(a));
+    await kvPersistSessionWithAttempts(merged, attList);
+  }
+  return merged;
+}
+
+async function kvHydrateExamActiveSession(examId: string): Promise<void> {
+  if (!isSharedKvConfigured() || !examId) return;
+  const activeId = await kvGetString(kvExamActiveKey(examId));
+  if (activeId) {
+    await kvSyncSessionAndAttempts(activeId);
+  }
+}
+
+async function kvHydrateAllSessions(): Promise<void> {
+  if (!isSharedKvConfigured()) return;
+  const state = initBackend();
+  const sessionIds = await kvSMembers(KV_SESSIONS_INDEX);
+  if (sessionIds.length === 0) return;
+
+  const sessionStrings = await kvMGetStrings(sessionIds.map(kvSessionKey));
+  const attemptSetPipe = await kvPipeline(
+    sessionIds.map((id) => ['SMEMBERS', kvSessionAttemptsKey(id)])
+  );
+
+  const expiredSessionIds: string[] = [];
+  const parsedEntries: Array<{
+    session: StoredClassroomSession;
+    attemptIds: string[];
+  }> = [];
+  const allAttemptIdSet = new Set<string>();
+
+  for (let i = 0; i < sessionIds.length; i++) {
+    const rawSess = sessionStrings[i];
+    if (!rawSess) {
+      expiredSessionIds.push(sessionIds[i]);
+      continue;
+    }
+    try {
+      const sess = JSON.parse(rawSess) as StoredClassroomSession;
+      const kvSetIds =
+        attemptSetPipe && Array.isArray(attemptSetPipe[i])
+          ? (attemptSetPipe[i] as unknown[]).filter((v): v is string => typeof v === 'string')
+          : [];
+      const mergedIds = Array.from(new Set([...(sess.attemptIds ?? []), ...kvSetIds]));
+      for (const aId of mergedIds) allAttemptIdSet.add(aId);
+      parsedEntries.push({ session: sess, attemptIds: mergedIds });
+    } catch {
+      expiredSessionIds.push(sessionIds[i]);
+    }
+  }
+
+  // Prune expired / dead session IDs from Redis index so free-tier DB stays clean automatically
+  if (expiredSessionIds.length > 0) {
+    await kvPipeline([
+      ['SREM', KV_SESSIONS_INDEX, ...expiredSessionIds],
+      ...expiredSessionIds.map((id) => ['DEL', kvSessionAttemptsKey(id)]),
+    ]);
+  }
+
+  const attemptIdList = Array.from(allAttemptIdSet);
+  const attemptsById = new Map<string, StoredStudentAttempt>();
+  if (attemptIdList.length > 0) {
+    const rawAttempts = await kvMGetStrings(attemptIdList.map(kvAttemptKey));
+    for (let i = 0; i < attemptIdList.length; i++) {
+      const rawAtt = rawAttempts[i];
+      if (!rawAtt) continue;
+      try {
+        const att = JSON.parse(rawAtt) as StoredStudentAttempt;
+        if (att?.id) attemptsById.set(att.id, att);
+      } catch {
+        // ignore malformed record
+      }
+    }
+  }
+
+  const now = Date.now();
+  const autoClosedSessions: StoredClassroomSession[] = [];
+  for (const entry of parsedEntries) {
+    const attObjs = entry.attemptIds.map((aId) => attemptsById.get(aId) ?? null);
+    const merged = mergeSessionIntoState(state, entry.session, entry.attemptIds, attObjs);
+    if (evaluateSessionAutoRelease(merged, now) && merged.status === 'Closed') {
+      autoClosedSessions.push(merged);
+    }
+  }
+  persistBackendState(state);
+
+  for (const closed of autoClosedSessions) {
+    const attList = closed.attemptIds
+      .map((id) => state.attempts.get(id))
+      .filter((a): a is StoredStudentAttempt => Boolean(a));
+    await kvPersistSessionWithAttempts(closed, attList);
+  }
+}
+
+async function kvHydrateAttemptAndSession(attemptId: string): Promise<void> {
+  if (!isSharedKvConfigured()) return;
+  const state = initBackend();
+  const rawAtt = await kvGetString(kvAttemptKey(attemptId));
+  if (!rawAtt) return;
+  let att: StoredStudentAttempt;
+  try {
+    att = JSON.parse(rawAtt) as StoredStudentAttempt;
+  } catch {
+    return;
+  }
+  if (!att?.id) return;
+  state.attempts.set(att.id, att);
+
+  const rawSess = await kvGetString(kvSessionKey(att.sessionId));
+  if (rawSess) {
+    try {
+      const sess = JSON.parse(rawSess) as StoredClassroomSession;
+      if (!sess.attemptIds.includes(att.id)) {
+        sess.attemptIds.push(att.id);
+      }
+      state.sessions.set(sess.id, sess);
+      state.exams.set(sess.exam.id, sess.exam);
+      if (sess.status !== 'Closed') {
+        state.activeSessionByExamId.set(sess.exam.id, sess.id);
+      }
+    } catch {
+      // ignore malformed session
+    }
+  }
+}
+
+async function kvPersistSessionMeta(session: StoredClassroomSession): Promise<void> {
+  if (!isSharedKvConfigured()) return;
+  // Empty closed/test sessions leave zero footprint in Redis
+  if (session.status === 'Closed' && session.attemptIds.length === 0) {
+    await kvDeleteSessionKeys(session);
+    return;
+  }
+
+  const ttl =
+    session.status === 'Closed'
+      ? getKvClosedSessionTtlSeconds()
+      : KV_ACTIVE_SESSION_TTL_SECONDS;
+  const cmds: Array<Array<string | number>> = [
+    ['SET', kvSessionKey(session.id), serializeSessionForKv(session), 'EX', ttl],
+    ['EXPIRE', kvSessionAttemptsKey(session.id), ttl],
+    ['SADD', KV_SESSIONS_INDEX, session.id],
+  ];
+  if (session.status === 'Closed') {
+    cmds.push(['DEL', kvExamActiveKey(session.exam.id)]);
+  } else {
+    cmds.push(['SET', kvExamActiveKey(session.exam.id), session.id, 'EX', ttl]);
+  }
+  await kvPipeline(cmds);
+}
+
+async function kvPersistSessionWithAttempts(
+  session: StoredClassroomSession,
+  attempts: StoredStudentAttempt[]
+): Promise<void> {
+  if (!isSharedKvConfigured()) return;
+  if (session.status === 'Closed' && session.attemptIds.length === 0) {
+    await kvDeleteSessionKeys(session);
+    return;
+  }
+
+  const ttl =
+    session.status === 'Closed'
+      ? getKvClosedSessionTtlSeconds()
+      : KV_ACTIVE_SESSION_TTL_SECONDS;
+  const cmds: Array<Array<string | number>> = [
+    ['SET', kvSessionKey(session.id), serializeSessionForKv(session), 'EX', ttl],
+    ['EXPIRE', kvSessionAttemptsKey(session.id), ttl],
+    ['SADD', KV_SESSIONS_INDEX, session.id],
+  ];
+  if (session.status === 'Closed') {
+    cmds.push(['DEL', kvExamActiveKey(session.exam.id)]);
+  } else {
+    cmds.push(['SET', kvExamActiveKey(session.exam.id), session.id, 'EX', ttl]);
+  }
+  const writtenAttemptIds = new Set<string>();
+  for (const att of attempts) {
+    writtenAttemptIds.add(att.id);
+    cmds.push(['SET', kvAttemptKey(att.id), serializeAttemptForKv(att), 'EX', ttl]);
+  }
+  if (session.status === 'Closed') {
+    for (const aId of session.attemptIds) {
+      if (!writtenAttemptIds.has(aId)) {
+        cmds.push(['EXPIRE', kvAttemptKey(aId), ttl]);
+      }
+    }
+  }
+  await kvPipeline(cmds);
+}
+
+async function kvPersistSingleAttempt(
+  attempt: StoredStudentAttempt,
+  addToSessionSet = false
+): Promise<void> {
+  if (!isSharedKvConfigured()) return;
+  const ttl =
+    attempt.status === 'submitted'
+      ? getKvClosedSessionTtlSeconds()
+      : KV_ACTIVE_SESSION_TTL_SECONDS;
+  const cmds: Array<Array<string | number>> = [
+    ['SET', kvAttemptKey(attempt.id), serializeAttemptForKv(attempt), 'EX', ttl],
+  ];
+  if (addToSessionSet) {
+    cmds.push(['SADD', kvSessionAttemptsKey(attempt.sessionId), attempt.id]);
+    cmds.push(['EXPIRE', kvSessionAttemptsKey(attempt.sessionId), ttl]);
+  }
+  await kvPipeline(cmds);
+}
+
+export async function listClassroomSessionsAsync(options?: {
+  teacherEmail?: string;
+  includeAll?: boolean;
+}): Promise<PublicClassroomSession[]> {
+  await kvHydrateAllSessions();
+  return listClassroomSessions(options);
+}
+
+export async function getClassroomSessionDetailsAsync(sessionId: string): Promise<{
+  session: PublicClassroomSession;
+  liveStudents: LiveSessionStudent[];
+  results: StudentExamResult[];
+  activityLogs: Array<{ id: string; timestamp: number; message: string }>;
+} | null> {
+  await kvSyncSessionAndAttempts(sessionId);
+  return getClassroomSessionDetails(sessionId);
+}
+
+export async function createOrStartClassroomSessionAsync(input: {
+  exam?: Examination;
+  questions?: Question[];
+  examId?: string;
+  preferredSessionId?: string;
+  teacherName?: string;
+  teacherEmail?: string;
+  status?: ClassroomSessionStatus;
+}): Promise<{ session?: PublicClassroomSession; error?: string }> {
+  const targetExamId = input.exam?.id ?? input.examId;
+  if (targetExamId) {
+    await kvHydrateExamActiveSession(targetExamId);
+  }
+  if (input.preferredSessionId) {
+    await kvSyncSessionAndAttempts(input.preferredSessionId);
+  }
+  const result = createOrStartClassroomSession(input);
+  if (result.session) {
+    const state = initBackend();
+    const stored = state.sessions.get(result.session.id);
+    if (stored) {
+      await kvPersistSessionMeta(stored);
+    }
+  }
+  return result;
+}
+
+export async function updateClassroomSessionStatusAsync(
+  sessionId: string,
+  nextStatus: ClassroomSessionStatus
+): Promise<{ session?: PublicClassroomSession; error?: string }> {
+  await kvSyncSessionAndAttempts(sessionId);
+  const result = updateClassroomSessionStatus(sessionId, nextStatus);
+  if (result.session) {
+    const state = initBackend();
+    const stored = state.sessions.get(sessionId);
+    if (stored) {
+      const attList = stored.attemptIds
+        .map((id) => state.attempts.get(id))
+        .filter((a): a is StoredStudentAttempt => Boolean(a));
+      await kvPersistSessionWithAttempts(stored, attList);
+    }
+  }
+  return result;
+}
+
+export async function deleteClassroomSessionsByExamIdAsync(input: {
+  examId?: string;
+  sessionId?: string;
+  actorEmail?: string;
+  isAdmin?: boolean;
+}): Promise<{ deletedCount: number; error?: string; httpStatus?: number }> {
+  await kvHydrateAllSessions();
+  const state = initBackend();
+  const matchingSessions = Array.from(state.sessions.values()).filter(
+    (s) =>
+      (input.sessionId && s.id === input.sessionId) ||
+      (input.examId && s.exam.id === input.examId)
+  );
+  const result = deleteClassroomSessionsByExamId(input);
+  if (!result.error && isSharedKvConfigured()) {
+    for (const s of matchingSessions) {
+      await kvDeleteSessionKeys(s);
+    }
+    if (input.examId) {
+      await kvDelKeys(kvExamActiveKey(input.examId));
+    }
+  }
+  return result;
+}
+
+export async function cleanupClosedClassroomSessionsAsync(input: {
+  actorEmail?: string;
+  isAdmin?: boolean;
+}): Promise<{ clearedSessions: number; clearedAttempts: number }> {
+  await kvHydrateAllSessions();
+  const state = initBackend();
+  const normalizedActor = input.actorEmail?.trim().toLowerCase() ?? '';
+  const now = Date.now();
+
+  const targets: StoredClassroomSession[] = [];
+  for (const session of state.sessions.values()) {
+    evaluateSessionAutoRelease(session, now);
+    if (session.status !== 'Closed') continue;
+    if (!input.isAdmin && session.teacherEmail) {
+      if (session.teacherEmail.trim().toLowerCase() !== normalizedActor) continue;
+    }
+    targets.push(session);
+  }
+
+  let clearedAttempts = 0;
+  for (const session of targets) {
+    clearedAttempts += session.attemptIds.length;
+    for (const aId of session.attemptIds) {
+      state.attempts.delete(aId);
+    }
+    for (const [hash, rec] of state.qrTokens.entries()) {
+      if (rec.sessionId === session.id) {
+        state.qrTokens.delete(hash);
+      }
+    }
+    if (state.activeSessionByExamId.get(session.exam.id) === session.id) {
+      state.activeSessionByExamId.delete(session.exam.id);
+    }
+    state.sessions.delete(session.id);
+    await kvDeleteSessionKeys(session);
+  }
+
+  if (targets.length > 0) {
+    persistBackendState(state);
+  }
+
+  return { clearedSessions: targets.length, clearedAttempts };
+}
+
+export async function stopClassroomSessionEarlyAsync(sessionId: string): Promise<{
+  session?: PublicClassroomSession;
+  liveStudents?: LiveSessionStudent[];
+  activityLogs?: Array<{ id: string; timestamp: number; message: string }>;
+  error?: string;
+}> {
+  await kvSyncSessionAndAttempts(sessionId);
+  const result = stopClassroomSessionEarly(sessionId);
+  if (!result.error && result.session) {
+    const state = initBackend();
+    const stored = state.sessions.get(sessionId);
+    if (stored) {
+      const attList = stored.attemptIds
+        .map((id) => state.attempts.get(id))
+        .filter((a): a is StoredStudentAttempt => Boolean(a));
+      await kvPersistSessionWithAttempts(stored, attList);
+    }
+  }
+  return result;
+}
+
+export async function toggleSessionResultsPublishedAsync(
+  sessionId: string,
+  published: boolean
+): Promise<PublicClassroomSession | null> {
+  await kvSyncSessionAndAttempts(sessionId);
+  const updated = toggleSessionResultsPublished(sessionId, published);
+  if (updated) {
+    const state = initBackend();
+    const stored = state.sessions.get(sessionId);
+    if (stored) {
+      const attList = stored.attemptIds
+        .map((id) => state.attempts.get(id))
+        .filter((a): a is StoredStudentAttempt => Boolean(a));
+      await kvPersistSessionWithAttempts(stored, attList);
+    }
+  }
+  return updated;
+}
+
+export async function updateSessionAutoReleaseAsync(
+  sessionId: string,
+  enabled: boolean
+): Promise<PublicClassroomSession | null> {
+  await kvSyncSessionAndAttempts(sessionId);
+  const updated = updateSessionAutoRelease(sessionId, enabled);
+  if (updated) {
+    const state = initBackend();
+    const stored = state.sessions.get(sessionId);
+    if (stored) {
+      const attList = stored.attemptIds
+        .map((id) => state.attempts.get(id))
+        .filter((a): a is StoredStudentAttempt => Boolean(a));
+      await kvPersistSessionWithAttempts(stored, attList);
+    }
+  }
+  return updated;
+}
+
+export async function issueDynamicQRTokenAsync(
+  sessionId: string,
+  options?: { manualRefresh?: boolean; nowMs?: number }
+): Promise<{
+  token?: string;
+  expiresAt?: number;
+  serverNow?: number;
+  ttlSeconds?: number;
+  session?: PublicClassroomSession;
+  error?: string;
+}> {
+  await kvSyncSessionAndAttempts(sessionId);
+  const res = issueDynamicQRToken(sessionId, options);
+  if (options?.manualRefresh && res.session) {
+    const state = initBackend();
+    const stored = state.sessions.get(sessionId);
+    if (stored) {
+      await kvPersistSessionMeta(stored);
+    }
+  }
+  return res;
+}
+
+export async function joinSessionWithQRTokenAsync(input: {
+  rawToken: string;
+  studentId: string;
+  studentName: string;
+  rollNo: string;
+  clientKey?: string;
+  nowMs?: number;
+}): Promise<{
+  attempt?: PublicStudentAttempt;
+  error?: string;
+  code?: string;
+  httpStatus?: number;
+}> {
+  const token = extractQRToken(input.rawToken);
+  if (token) {
+    const parsed = parseSignedQRPayload(token);
+    if (parsed?.sessionId) {
+      await kvSyncSessionAndAttempts(parsed.sessionId);
+    }
+  }
+
+  const res = joinSessionWithQRToken(input);
+  if (res.attempt) {
+    const state = initBackend();
+    const storedAttempt = state.attempts.get(res.attempt.id);
+    if (storedAttempt) {
+      await kvPersistSingleAttempt(storedAttempt, Boolean(res.isNewAttempt));
+    }
+    if (res.isNewAttempt) {
+      const storedSession = state.sessions.get(res.attempt.sessionId);
+      if (storedSession) {
+        await kvPersistSessionMeta(storedSession);
+      }
+    }
+  }
+  return res;
+}
+
+export async function getAttemptStateAsync(
+  attemptId: string
+): Promise<PublicStudentAttempt | null> {
+  const state = initBackend();
+  const hadInMemoryBefore = state.attempts.has(attemptId);
+
+  await kvHydrateAttemptAndSession(attemptId);
+  const hydratedBeforeSync = state.attempts.get(attemptId);
+  const seenBeforeSync = hydratedBeforeSync?.lastSeenAt ?? 0;
+  const statusBeforeSync = hydratedBeforeSync?.status;
+
+  const result = getAttemptState(attemptId);
+  if (result && isSharedKvConfigured()) {
+    const after = state.attempts.get(attemptId);
+    if (
+      after &&
+      (!hadInMemoryBefore ||
+        after.status !== statusBeforeSync ||
+        after.lastSeenAt - seenBeforeSync >= 10_000 ||
+        after.status === 'submitted')
+    ) {
+      await kvPersistSingleAttempt(after, false);
+    }
+  }
+  return result;
+}
+
+export async function handleAttemptActionAsync(input: {
+  attemptId: string;
+  questionId?: string;
+  selectedDisplayIndices?: number[];
+  action: 'save' | 'next' | 'timeout' | 'tab_warning' | 'violation';
+  violationType?: AntiCheatViolationType;
+  violationDetail?: string;
+}): Promise<{ attempt?: PublicStudentAttempt; error?: string; httpStatus?: number }> {
+  await kvHydrateAttemptAndSession(input.attemptId);
+  const res = handleAttemptAction(input);
+  if (res.attempt && isSharedKvConfigured()) {
+    const state = initBackend();
+    const stored = state.attempts.get(input.attemptId);
+    if (stored) {
+      await kvPersistSingleAttempt(stored, false);
+    }
+  }
+  return res;
+}
+
+export async function submitAttemptExplicitlyAsync(
+  attemptId: string,
+  lastAnswer?: { questionId?: string; selectedDisplayIndices?: number[] }
+): Promise<{
+  attempt?: PublicStudentAttempt;
+  error?: string;
+  httpStatus?: number;
+}> {
+  await kvHydrateAttemptAndSession(attemptId);
+  const res = submitAttemptExplicitly(attemptId, lastAnswer);
+  if (res.attempt && isSharedKvConfigured()) {
+    const state = initBackend();
+    const stored = state.attempts.get(attemptId);
+    if (stored) {
+      await kvPersistSingleAttempt(stored, false);
+    }
+  }
+  return res;
+}
+
+export async function performTeacherAttemptActionAsync(input: {
+  sessionId: string;
+  attemptId?: string;
+  studentId?: string;
+  action: 'clear_flags' | 'send_warning' | 'force_submit';
+  message?: string;
+}): Promise<{ ok?: boolean; error?: string; httpStatus?: number }> {
+  await kvSyncSessionAndAttempts(input.sessionId);
+  const res = performTeacherAttemptAction(input);
+  if (res.ok && isSharedKvConfigured()) {
+    const state = initBackend();
+    const sess = state.sessions.get(input.sessionId);
+    if (sess) {
+      const target = input.attemptId
+        ? state.attempts.get(input.attemptId)
+        : sess.attemptIds
+            .map((id) => state.attempts.get(id))
+            .find((a) => a && a.studentId === input.studentId);
+      if (target) {
+        await kvPersistSessionWithAttempts(sess, [target]);
+      } else {
+        await kvPersistSessionMeta(sess);
+      }
+    }
+  }
+  return res;
+}
+
+export async function listPublishedResultsForStudentAsync(
+  query?: string | StudentLookupQuery
+): Promise<StudentPublishedResultItem[]> {
+  await kvHydrateAllSessions();
+  return listPublishedResultsForStudent(query);
+}
+
+export async function listStudentAttemptHistoryAsync(
+  query?: string | StudentLookupQuery
+): Promise<StudentHistoryRecord[]> {
+  await kvHydrateAllSessions();
+  return listStudentAttemptHistory(query);
+}
+
+export async function getTeacherStudentResultDetailAsync(input: {
+  idOrStudentId: string;
+  examId?: string;
+  sessionId?: string;
+}) {
+  if (input.sessionId) {
+    await kvSyncSessionAndAttempts(input.sessionId);
+  } else {
+    await kvHydrateAllSessions();
+  }
+  return getTeacherStudentResultDetail(input);
+}
+
+export async function updateTeacherStudentResultEvaluationAsync(input: {
+  idOrStudentId: string;
+  examId?: string;
+  sessionId?: string;
+  teacherFeedback: string;
+  updatedMarks?: Record<string, number>;
+}) {
+  if (input.sessionId) {
+    await kvSyncSessionAndAttempts(input.sessionId);
+  } else {
+    await kvHydrateAllSessions();
+  }
+  const res = updateTeacherStudentResultEvaluation(input);
+  if (res.ok && res.result?.sessionId && isSharedKvConfigured()) {
+    const state = initBackend();
+    const sess = state.sessions.get(res.result.sessionId);
+    if (sess) {
+      const attList = sess.attemptIds
+        .map((id) => state.attempts.get(id))
+        .filter((a): a is StoredStudentAttempt => Boolean(a));
+      await kvPersistSessionWithAttempts(sess, attList);
+    }
+  }
+  return res;
+}
+
+export async function syncStudentIdentityInExamBackendAsync(input: {
+  studentId: string;
+  studentName?: string;
+  rollNo?: string;
+}): Promise<number> {
+  await kvHydrateAllSessions();
+  const count = syncStudentIdentityInExamBackend(input);
+  if (count > 0 && isSharedKvConfigured()) {
+    const state = initBackend();
+    const updatedAttempts = Array.from(state.attempts.values()).filter(
+      (a) => a.studentId === input.studentId.trim()
+    );
+    if (updatedAttempts.length > 0) {
+      await kvPipeline(
+        updatedAttempts.map((a) => [
+          'SET',
+          kvAttemptKey(a.id),
+          serializeAttemptForKv(a),
+          'EX',
+          a.status === 'submitted' ? getKvClosedSessionTtlSeconds() : KV_ACTIVE_SESSION_TTL_SECONDS,
+        ])
+      );
+    }
+  }
+  return count;
+}
+
 

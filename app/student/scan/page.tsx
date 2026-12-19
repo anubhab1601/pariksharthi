@@ -243,7 +243,7 @@ export default function StudentScanQRPage() {
             )}
 
             {verifying && (
-              <div className="absolute inset-0 bg-on-surface/50 flex flex-col items-center justify-center gap-2 text-white">
+              <div className="absolute inset-0 bg-on-surface/90 flex flex-col items-center justify-center gap-2 text-white">
                 <Loader2 className="w-8 h-8 animate-spin" />
                 <span className="font-label text-xs font-medium">
                   Verifying 10s QR Token...

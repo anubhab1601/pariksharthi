@@ -151,6 +151,9 @@ export default function ClassroomQRDisplayPage() {
     [applySessionSync]
   );
 
+  const currentSessionId = session?.id;
+  const currentSessionStatus = session?.status;
+
   const recoverClassroomSession = useCallback(
     async (desiredStatus?: ClassroomSessionStatus): Promise<PublicClassroomSession | null> => {
       if (!exam) return null;
@@ -174,9 +177,10 @@ export default function ClassroomQRDisplayPage() {
             body: JSON.stringify({
               exam,
               questions: examQuestions,
+              preferredSessionId: currentSessionId || exam.activeSessionId,
               teacherName: authUser?.name || teacherProfile.fullName,
               teacherEmail: authUser?.email,
-              status: desiredStatus ?? (session?.status === 'Live' ? 'Live' : 'Waiting for Students'),
+              status: desiredStatus ?? (currentSessionStatus === 'Live' ? 'Live' : 'Waiting for Students'),
             }),
           }
         );
@@ -186,6 +190,9 @@ export default function ClassroomQRDisplayPage() {
         }
 
         const created = result.data.session;
+        if (currentSessionId && created.id !== currentSessionId) {
+          prefetchedRef.current = null;
+        }
         applySessionSync(created);
         setErrorMsg(null);
         updateExamination(exam.id, {
@@ -210,14 +217,15 @@ export default function ClassroomQRDisplayPage() {
       authUser?.name,
       authUser?.email,
       teacherProfile.fullName,
-      session?.status,
+      currentSessionId,
+      currentSessionStatus,
       applySessionSync,
       updateExamination,
     ]
   );
 
   const precomputeViaWorker = useCallback(
-    async (sessionId: string): Promise<PrefetchedQr | null> => {
+    async (sessionId: string, manualRefresh = false): Promise<PrefetchedQr | null> => {
       const worker = workerRef.current;
       if (!worker || typeof window === 'undefined') return null;
 
@@ -240,6 +248,7 @@ export default function ClassroomQRDisplayPage() {
           sessionId,
           origin: window.location.origin,
           authToken,
+          manualRefresh,
         };
         worker.postMessage(request);
       });
@@ -258,14 +267,15 @@ export default function ClassroomQRDisplayPage() {
   );
 
   const fetchQrFromServer = useCallback(
-    async (sessionId: string): Promise<PrefetchedQr | null> => {
+    async (sessionId: string, manualRefresh = false): Promise<PrefetchedQr | null> => {
       const requestQrOnce = async (targetSessionId: string) => {
-        const workerQr = await precomputeViaWorker(targetSessionId);
+        const workerQr = await precomputeViaWorker(targetSessionId, manualRefresh);
         if (workerQr) {
           return { qr: workerQr, status: 200, error: null as string | null };
         }
+        const manualQuery = manualRefresh ? '?manual=1' : '';
         const res = await safeFetchJson<QrPayload & { error?: string }>(
-          `/api/sessions/${targetSessionId}/qr`,
+          `/api/sessions/${targetSessionId}/qr${manualQuery}`,
           {
             method: 'POST',
             cache: 'no-store',
@@ -324,12 +334,12 @@ export default function ClassroomQRDisplayPage() {
   );
 
   const refreshQrNow = useCallback(
-    async (sessionId: string) => {
-      if (fetchInFlightRef.current) return;
+    async (sessionId: string, options?: { manual?: boolean }) => {
+      if (fetchInFlightRef.current && !options?.manual) return;
       fetchInFlightRef.current = true;
       try {
         prefetchedRef.current = null;
-        const fresh = await fetchQrFromServer(sessionId);
+        const fresh = await fetchQrFromServer(sessionId, Boolean(options?.manual));
         if (fresh) {
           applyQrPayload(fresh);
         }
@@ -345,7 +355,7 @@ export default function ClassroomQRDisplayPage() {
       if (prefetchInFlightRef.current || prefetchedRef.current) return;
       prefetchInFlightRef.current = true;
       try {
-        const next = await fetchQrFromServer(sessionId);
+        const next = await fetchQrFromServer(sessionId, false);
         if (next) {
           prefetchedRef.current = next;
         }
@@ -377,6 +387,7 @@ export default function ClassroomQRDisplayPage() {
           body: JSON.stringify({
             exam,
             questions: examQuestions,
+            preferredSessionId: exam.activeSessionId,
             teacherName: authUser?.name || teacherProfile.fullName,
             teacherEmail: authUser?.email,
             status: 'Waiting for Students',
@@ -410,7 +421,7 @@ export default function ClassroomQRDisplayPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authReady, hydrated, exam?.id]);
 
-  // Smooth 10s countdown with 3-second early Web Worker pre-computation & zero-latency swap
+  // Smooth 10s countdown with tight 800ms pre-computation so QRs never overstay the 10s classroom window
   useEffect(() => {
     if (!session?.id || session.status === 'Closed') {
       prefetchedRef.current = null;
@@ -424,8 +435,8 @@ export default function ClassroomQRDisplayPage() {
 
       const remainingMs = expiresAt - Date.now();
 
-      // Trigger background Web Worker QR pre-computation 3 seconds before expiry
-      if (remainingMs <= 3000 && remainingMs > 0) {
+      // Trigger background Web Worker QR pre-computation 800ms before expiry (strict 10s validity)
+      if (remainingMs <= 800 && remainingMs > 0) {
         void prefetchNextQr(sessionId);
       }
 
@@ -467,11 +478,11 @@ export default function ClassroomQRDisplayPage() {
       })
     : null;
 
-  // Poll live joined & submitted counters every 3 seconds (paused when tab is hidden)
+  // Poll live joined, lobby & submitted counters every 2 seconds (paused when tab is hidden)
   useEffect(() => {
     if (!session?.id) return;
     const sessionId = session.id;
-    const poller = window.setInterval(async () => {
+    const pollOnce = async () => {
       if (document.visibilityState === 'hidden') return;
       const result = await safeFetchJson<{ session?: PublicClassroomSession; error?: string }>(
         `/api/sessions/${sessionId}`,
@@ -500,7 +511,10 @@ export default function ClassroomQRDisplayPage() {
           await refreshQrNow(recovered.id);
         }
       }
-    }, 3000);
+    };
+    const poller = window.setInterval(() => {
+      void pollOnce();
+    }, 2000);
     return () => window.clearInterval(poller);
   }, [
     session?.id,
@@ -588,6 +602,12 @@ export default function ClassroomQRDisplayPage() {
     );
   }
 
+  const inLobbyCount = session
+    ? session.status === 'Waiting for Students'
+      ? Math.max(session.waitingCount ?? 0, (session.joinedCount ?? 0) - (session.submittedCount ?? 0))
+      : session.waitingCount ?? 0
+    : 0;
+
   return (
     <main className="flex-1 p-6 lg:p-8 max-w-6xl w-full mx-auto flex flex-col gap-6">
       {/* Top Bar */}
@@ -669,9 +689,8 @@ export default function ClassroomQRDisplayPage() {
           className="px-4 py-3 rounded-md border border-warning/35 bg-warning-container text-on-warning-container text-sm flex flex-wrap items-center justify-between gap-3"
         >
           <div>
-            <p className="font-semibold">
-              Waiting Mode Active ({session ? session.waitingCount ?? session.joinedCount : 0} student
-              {(session ? session.waitingCount ?? session.joinedCount : 0) === 1 ? '' : 's'} waiting)
+            <p className="font-semibold" data-testid="waiting-lobby-count">
+              Waiting Mode Active ({inLobbyCount} student{inLobbyCount === 1 ? '' : 's'} in lobby)
             </p>
             <p className="text-xs opacity-90 mt-0.5">
               Students can scan the QR code and join the waiting room, but cannot start the exam or see questions. Click <strong>Start Live</strong> to unlock the exam and begin the synchronized countdown for everyone.
@@ -777,7 +796,7 @@ export default function ClassroomQRDisplayPage() {
               <div className="flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
-                  onClick={() => session?.id && void refreshQrNow(session.id)}
+                  onClick={() => session?.id && void refreshQrNow(session.id, { manual: true })}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded border border-outline-variant bg-surface text-xs font-medium text-on-surface hover:bg-surface-container-low"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { listStudentAttemptHistory } from '@/lib/exam-backend';
+import { listStudentAttemptHistoryAsync } from '@/lib/exam-backend';
 import { verifySessionToken } from '@/lib/auth-backend';
 import { extractAuthTokenFromRequest } from '@/lib/auth-cookie';
 
@@ -18,7 +18,7 @@ export async function GET(req: NextRequest) {
     }
 
     const queryRoll = req.nextUrl.searchParams.get('rollNo')?.trim() || undefined;
-    const history = listStudentAttemptHistory({
+    const history = await listStudentAttemptHistoryAsync({
       studentId: actor.id,
       rollNo: actor.registrationNumber || queryRoll,
       email: actor.email,

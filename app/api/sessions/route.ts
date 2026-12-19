@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  createOrStartClassroomSession,
-  deleteClassroomSessionsByExamId,
-  listClassroomSessions,
+  cleanupClosedClassroomSessionsAsync,
+  createOrStartClassroomSessionAsync,
+  deleteClassroomSessionsByExamIdAsync,
+  listClassroomSessionsAsync,
 } from '@/lib/exam-backend';
 import { verifySessionToken } from '@/lib/auth-backend';
 import { extractAuthTokenFromRequest, verifyCookieCsrf } from '@/lib/auth-cookie';
@@ -26,7 +27,7 @@ export async function GET(req: NextRequest) {
 
     if (actor.role === 'admin') {
       return NextResponse.json({
-        sessions: listClassroomSessions({
+        sessions: await listClassroomSessionsAsync({
           teacherEmail: queryTeacherEmail || undefined,
           includeAll: !queryTeacherEmail,
         }),
@@ -34,7 +35,7 @@ export async function GET(req: NextRequest) {
     }
 
     return NextResponse.json({
-      sessions: listClassroomSessions({ teacherEmail: actor.email }),
+      sessions: await listClassroomSessionsAsync({ teacherEmail: actor.email }),
     });
   } catch {
     return NextResponse.json(
@@ -65,12 +66,13 @@ export async function POST(req: NextRequest) {
       exam?: Examination;
       questions?: Question[];
       examId?: string;
+      preferredSessionId?: string;
       teacherName?: string;
       teacherEmail?: string;
       status?: ClassroomSessionStatus;
     };
 
-    const result = createOrStartClassroomSession({
+    const result = await createOrStartClassroomSessionAsync({
       ...body,
       teacherName: actor.name,
       teacherEmail: actor.email,
@@ -102,13 +104,26 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'Faculty or administrator authentication required.' }, { status: 401 });
     }
 
+    const scope = req.nextUrl.searchParams.get('scope')?.trim();
+    if (scope === 'completed') {
+      const cleaned = await cleanupClosedClassroomSessionsAsync({
+        actorEmail: actor.email,
+        isAdmin: actor.role === 'admin',
+      });
+      return NextResponse.json({
+        ok: true,
+        deletedCount: cleaned.clearedSessions,
+        clearedAttempts: cleaned.clearedAttempts,
+      });
+    }
+
     const examId = req.nextUrl.searchParams.get('examId')?.trim() || undefined;
     const sessionId = req.nextUrl.searchParams.get('sessionId')?.trim() || undefined;
     if (!examId && !sessionId) {
-      return NextResponse.json({ error: 'Provide examId or sessionId to delete.' }, { status: 400 });
+      return NextResponse.json({ error: 'Provide examId, sessionId, or scope=completed to delete.' }, { status: 400 });
     }
 
-    const result = deleteClassroomSessionsByExamId({
+    const result = await deleteClassroomSessionsByExamIdAsync({
       examId,
       sessionId,
       actorEmail: actor.email,

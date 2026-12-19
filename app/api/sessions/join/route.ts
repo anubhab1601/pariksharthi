@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { joinSessionWithQRToken } from '@/lib/exam-backend';
+import { joinSessionWithQRTokenAsync } from '@/lib/exam-backend';
 import { verifySessionToken } from '@/lib/auth-backend';
 import { extractAuthTokenFromRequest } from '@/lib/auth-cookie';
 import {
@@ -72,7 +72,7 @@ export async function POST(req: NextRequest) {
         : 'Student';
 
     const forwardedFor = req.headers.get('x-forwarded-for') || 'client';
-    const result = joinSessionWithQRToken({
+    const result = await joinSessionWithQRTokenAsync({
       rawToken: body.token,
       studentId: resolvedStudentId,
       studentName: resolvedStudentName,

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  listAllManagedUsers,
-  syncCachedFacultyRolesByAdmin,
+  listAllManagedUsersAsync,
+  syncCachedFacultyRolesByAdminAsync,
   verifySessionToken,
   type AuthRole,
 } from '@/lib/auth-backend';
@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Administrator access required.' }, { status: 403 });
   }
 
-  return NextResponse.json({ users: listAllManagedUsers() });
+  return NextResponse.json({ users: await listAllManagedUsersAsync() });
 }
 
 export async function POST(req: NextRequest) {
@@ -38,7 +38,7 @@ export async function POST(req: NextRequest) {
       entries?: Array<{ email?: string; name?: string; department?: string; role?: AuthRole }>;
     };
     const entries = Array.isArray(body.entries) ? body.entries : [];
-    const users = syncCachedFacultyRolesByAdmin(entries);
+    const users = await syncCachedFacultyRolesByAdminAsync(entries);
     return NextResponse.json({ users });
   } catch {
     return NextResponse.json({ error: 'Invalid sync payload.' }, { status: 400 });

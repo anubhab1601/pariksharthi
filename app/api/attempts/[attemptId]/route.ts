@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getAttemptState } from '@/lib/exam-backend';
+import { getAttemptStateAsync } from '@/lib/exam-backend';
 import { verifySessionToken } from '@/lib/auth-backend';
 import { extractAuthTokenFromRequest } from '@/lib/auth-cookie';
 
@@ -20,7 +20,7 @@ export async function GET(
   }
 
   const { attemptId } = await context.params;
-  const attempt = getAttemptState(attemptId);
+  const attempt = await getAttemptStateAsync(attemptId);
   if (!attempt) {
     return NextResponse.json({ error: 'Examination attempt not found.' }, { status: 404 });
   }

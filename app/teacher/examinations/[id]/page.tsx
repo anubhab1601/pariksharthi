@@ -82,6 +82,7 @@ export default function ExaminationDetailsPage() {
           body: JSON.stringify({
             exam,
             questions: examQuestions,
+            preferredSessionId: exam.activeSessionId,
             teacherName: authUser?.name || teacherProfile.fullName,
             teacherEmail: authUser?.email,
             status: 'Waiting for Students',

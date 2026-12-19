@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  updateAuthenticatedUserProfile,
+  updateAuthenticatedUserProfileAsync,
   verifySessionToken,
 } from '@/lib/auth-backend';
 import {
@@ -8,7 +8,7 @@ import {
   extractAuthTokenFromRequest,
   verifyCookieCsrf,
 } from '@/lib/auth-cookie';
-import { syncStudentIdentityInExamBackend } from '@/lib/exam-backend';
+import { syncStudentIdentityInExamBackendAsync } from '@/lib/exam-backend';
 
 export async function GET(req: NextRequest) {
   const token = extractAuthTokenFromRequest(req);
@@ -36,7 +36,7 @@ export async function PATCH(req: NextRequest) {
       department?: string;
     };
 
-    const result = updateAuthenticatedUserProfile({
+    const result = await updateAuthenticatedUserProfileAsync({
       actor,
       name: typeof body.name === 'string' ? body.name : undefined,
       registrationNumber:
@@ -52,7 +52,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (result.user.role === 'student') {
-      syncStudentIdentityInExamBackend({
+      await syncStudentIdentityInExamBackendAsync({
         studentId: result.user.id,
         studentName: result.user.name,
         rollNo: result.user.registrationNumber,

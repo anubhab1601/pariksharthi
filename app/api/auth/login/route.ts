@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { authenticateUserPersistent } from '@/lib/auth-backend';
+import { authenticateUserPersistentKv } from '@/lib/auth-backend';
 import { attachSessionCookie } from '@/lib/auth-cookie';
-import { syncStudentIdentityInExamBackend } from '@/lib/exam-backend';
+import { syncStudentIdentityInExamBackendAsync } from '@/lib/exam-backend';
 import { isNamePlaceholderOrRegNo } from '@/lib/candidate-label';
 
 export async function POST(req: NextRequest) {
@@ -11,7 +11,7 @@ export async function POST(req: NextRequest) {
       password?: string;
     };
 
-    const result = await authenticateUserPersistent({
+    const result = await authenticateUserPersistentKv({
       email: typeof body.email === 'string' ? body.email : '',
       password: typeof body.password === 'string' ? body.password : '',
     });
@@ -31,7 +31,7 @@ export async function POST(req: NextRequest) {
         result.user.email
       )
     ) {
-      syncStudentIdentityInExamBackend({
+      await syncStudentIdentityInExamBackendAsync({
         studentId: result.user.id,
         studentName: result.user.name,
         rollNo: result.user.registrationNumber,

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  getTeacherStudentResultDetail,
-  updateTeacherStudentResultEvaluation,
+  getTeacherStudentResultDetailAsync,
+  updateTeacherStudentResultEvaluationAsync,
 } from '@/lib/exam-backend';
 import { verifySessionToken } from '@/lib/auth-backend';
 import { extractAuthTokenFromRequest, verifyCookieCsrf } from '@/lib/auth-cookie';
@@ -27,7 +27,7 @@ export async function GET(
     const examId = req.nextUrl.searchParams.get('examId')?.trim() || undefined;
     const sessionId = req.nextUrl.searchParams.get('sessionId')?.trim() || undefined;
 
-    const detail = getTeacherStudentResultDetail({
+    const detail = await getTeacherStudentResultDetailAsync({
       idOrStudentId: decodeURIComponent(id),
       examId,
       sessionId,
@@ -77,7 +77,7 @@ export async function PATCH(
       updatedMarks?: Record<string, number>;
     };
 
-    const updated = updateTeacherStudentResultEvaluation({
+    const updated = await updateTeacherStudentResultEvaluationAsync({
       idOrStudentId: decodeURIComponent(id),
       examId: body.examId,
       sessionId: body.sessionId,

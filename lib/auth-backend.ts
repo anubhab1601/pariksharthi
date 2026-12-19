@@ -6,6 +6,19 @@ import {
   extractRegNoFromStudentEmail,
   isNamePlaceholderOrRegNo,
 } from './candidate-label';
+import {
+  isSharedKvConfigured,
+  kvGetString,
+  kvHDel,
+  kvHGet,
+  kvHGetAll,
+  kvHSet,
+  kvPipeline,
+  kvSAdd,
+  kvSMembers,
+  kvSRem,
+  kvSetString,
+} from './shared-kv';
 
 export const CGU_EMAIL_DOMAIN = '@cgu-odisha.ac.in';
 export const UNIVERSITY_NAME = 'C. V. Raman Global University';
@@ -1658,3 +1671,296 @@ export function listAllManagedUsers(): PublicAuthUser[] {
   }
   return list.sort((a, b) => b.createdAt - a.createdAt);
 }
+
+// ============================================================================
+// Shared KV Account Synchronization Layer (Multi-Instance Vercel Persistence)
+// ============================================================================
+
+const KV_AUTH_USERS_HASH = 'prk:v1:auth:users';
+const KV_AUTH_ADMIN_KEY = 'prk:v1:auth:claimed-admin';
+const KV_AUTH_DELETED_SET = 'prk:v1:auth:deleted-emails';
+
+export async function kvHydrateAuthUserByEmailAsync(emailInput: string): Promise<void> {
+  if (!isSharedKvConfigured()) return;
+  const email = normalizeEmail(emailInput);
+  if (!email) return;
+  const store = getAuthStore();
+
+  const pipe = await kvPipeline([
+    ['HGET', KV_AUTH_USERS_HASH, email],
+    ['GET', KV_AUTH_ADMIN_KEY],
+    ['SISMEMBER', KV_AUTH_DELETED_SET, email],
+  ]);
+
+  if (!pipe) return;
+  const rawUser = typeof pipe[0] === 'string' ? pipe[0] : null;
+  const rawAdmin = typeof pipe[1] === 'string' ? pipe[1] : null;
+  const isDeleted = pipe[2] === 1 || pipe[2] === true;
+
+  if (isDeleted) {
+    store.usersByEmail.delete(email);
+    store.deletedEmails.add(email);
+  } else if (rawUser) {
+    try {
+      const rec = JSON.parse(rawUser) as AuthUserRecord;
+      if (rec?.email && rec?.passwordHash) {
+        store.deletedEmails.delete(email);
+        store.usersByEmail.set(normalizeEmail(rec.email), rec);
+      }
+    } catch {
+      // ignore malformed record
+    }
+  }
+
+  if (rawAdmin) {
+    try {
+      const adminRec = JSON.parse(rawAdmin) as AuthUserRecord;
+      if (adminRec?.email) {
+        store.claimedAdmin = adminRec;
+      }
+    } catch {
+      // ignore malformed admin
+    }
+  }
+  persistAuthStore(store);
+}
+
+export async function kvHydrateAllAuthUsersAsync(): Promise<void> {
+  if (!isSharedKvConfigured()) return;
+  const store = getAuthStore();
+  const [allUsersMap, rawAdmin, deletedEmails] = await Promise.all([
+    kvHGetAll(KV_AUTH_USERS_HASH),
+    kvGetString(KV_AUTH_ADMIN_KEY),
+    kvSMembers(KV_AUTH_DELETED_SET),
+  ]);
+
+  const deletedSet = new Set(deletedEmails.map(normalizeEmail));
+  for (const d of deletedSet) {
+    store.deletedEmails.add(d);
+    store.usersByEmail.delete(d);
+  }
+
+  for (const [emailKey, raw] of Object.entries(allUsersMap)) {
+    const cleanEmail = normalizeEmail(emailKey);
+    if (deletedSet.has(cleanEmail)) continue;
+    try {
+      const rec = JSON.parse(raw) as AuthUserRecord;
+      if (rec?.email && rec?.passwordHash) {
+        store.usersByEmail.set(cleanEmail, rec);
+      }
+    } catch {
+      // ignore malformed user
+    }
+  }
+
+  if (rawAdmin) {
+    try {
+      const adminRec = JSON.parse(rawAdmin) as AuthUserRecord;
+      if (adminRec?.email) {
+        store.claimedAdmin = adminRec;
+      }
+    } catch {
+      // ignore malformed admin
+    }
+  }
+  persistAuthStore(store);
+}
+
+export async function kvSyncUserRecordByEmailAsync(emailInput: string): Promise<void> {
+  if (!isSharedKvConfigured()) return;
+  const store = getAuthStore();
+  const email = normalizeEmail(emailInput);
+  const rec = store.usersByEmail.get(email);
+  if (rec) {
+    await kvHSet(KV_AUTH_USERS_HASH, email, JSON.stringify(rec));
+    await kvSRem(KV_AUTH_DELETED_SET, email);
+  }
+}
+
+export async function kvSyncUserRecordByIdAsync(userId: string): Promise<void> {
+  if (!isSharedKvConfigured()) return;
+  const store = getAuthStore();
+  for (const [email, rec] of store.usersByEmail.entries()) {
+    if (rec.id === userId) {
+      await kvHSet(KV_AUTH_USERS_HASH, email, JSON.stringify(rec));
+      await kvSRem(KV_AUTH_DELETED_SET, email);
+      return;
+    }
+  }
+}
+
+export async function kvMarkDeletedUserByEmailAsync(emailInput: string): Promise<void> {
+  if (!isSharedKvConfigured()) return;
+  const email = normalizeEmail(emailInput);
+  await kvHDel(KV_AUTH_USERS_HASH, email);
+  await kvSAdd(KV_AUTH_DELETED_SET, email);
+}
+
+export async function kvSyncClaimedAdminAsync(): Promise<void> {
+  if (!isSharedKvConfigured()) return;
+  const store = getAuthStore();
+  if (store.claimedAdmin) {
+    await kvSetString(KV_AUTH_ADMIN_KEY, JSON.stringify(store.claimedAdmin));
+  }
+}
+
+export async function authenticateUserPersistentKv(
+  input: { email: string; password: string },
+  options?: { fetchImpl?: typeof fetch }
+) {
+  await kvHydrateAuthUserByEmailAsync(input.email);
+  const res = await authenticateUserPersistent(input, options);
+  if (res.user && res.user.role !== 'admin') {
+    await kvSyncUserRecordByEmailAsync(res.user.email);
+  } else if (res.user?.role === 'admin') {
+    await kvSyncClaimedAdminAsync();
+  }
+  return res;
+}
+
+export async function registerStudentAccountPersistentKv(
+  input: {
+    name: string;
+    email: string;
+    registrationNumber: string;
+    password: string;
+  },
+  options?: { fetchImpl?: typeof fetch }
+) {
+  await kvHydrateAllAuthUsersAsync();
+  const res = await registerStudentAccountPersistent(input, options);
+  if (res.user) {
+    await kvSyncUserRecordByEmailAsync(res.user.email);
+  }
+  return res;
+}
+
+export async function createFacultyAccountByAdminPersistentKv(
+  input: {
+    name: string;
+    email: string;
+    password: string;
+    department?: string;
+  },
+  options?: { fetchImpl?: typeof fetch }
+) {
+  await kvHydrateAllAuthUsersAsync();
+  const res = await createFacultyAccountByAdminPersistent(input, options);
+  if (res.user) {
+    await kvSyncUserRecordByEmailAsync(res.user.email);
+  }
+  return res;
+}
+
+export async function updateManagedUserByAdminAsync(input: {
+  userId: string;
+  action: 'toggle_status' | 'reset_password' | 'delete_user' | 'set_role';
+  newPassword?: string;
+  role?: 'teacher' | 'student';
+  department?: string;
+}) {
+  await kvHydrateAllAuthUsersAsync();
+  const store = getAuthStore();
+  let targetEmail: string | undefined;
+  for (const [emailKey, rec] of store.usersByEmail.entries()) {
+    if (rec.id === input.userId) {
+      targetEmail = emailKey;
+      break;
+    }
+  }
+  const res = updateManagedUserByAdmin(input);
+  if (!res.error) {
+    if (res.deletedUserId && targetEmail) {
+      await kvMarkDeletedUserByEmailAsync(targetEmail);
+    } else if (res.user) {
+      await kvSyncUserRecordByEmailAsync(res.user.email);
+    }
+  }
+  return res;
+}
+
+export async function listAllManagedUsersAsync(): Promise<PublicAuthUser[]> {
+  await kvHydrateAllAuthUsersAsync();
+  return listAllManagedUsers();
+}
+
+export async function syncCachedFacultyRolesByAdminAsync(
+  entries: Array<{ email?: string; name?: string; department?: string; role?: AuthRole }>
+): Promise<PublicAuthUser[]> {
+  await kvHydrateAllAuthUsersAsync();
+  const users = syncCachedFacultyRolesByAdmin(entries);
+  if (isSharedKvConfigured()) {
+    for (const entry of entries) {
+      if (entry.email) {
+        await kvSyncUserRecordByEmailAsync(entry.email);
+      }
+    }
+  }
+  return users;
+}
+
+export async function updateAuthenticatedUserProfileAsync(input: {
+  actor: PublicAuthUser;
+  name?: string;
+  registrationNumber?: string;
+  department?: string;
+}) {
+  await kvHydrateAuthUserByEmailAsync(input.actor.email);
+  const res = updateAuthenticatedUserProfile(input);
+  if (res.user) {
+    if (res.user.role === 'admin') {
+      await kvSyncClaimedAdminAsync();
+    } else {
+      await kvSyncUserRecordByEmailAsync(res.user.email);
+    }
+  }
+  return res;
+}
+
+export async function changeAuthenticatedPasswordPersistentAsync(
+  input: {
+    actor: PublicAuthUser;
+    currentPassword: string;
+    newPassword: string;
+  },
+  options?: { fetchImpl?: typeof fetch }
+) {
+  await kvHydrateAuthUserByEmailAsync(input.actor.email);
+  const res = await changeAuthenticatedPasswordPersistent(input, options);
+  if (!res.error) {
+    if (input.actor.role === 'admin') {
+      await kvSyncClaimedAdminAsync();
+    } else {
+      await kvSyncUserRecordByEmailAsync(input.actor.email);
+    }
+  }
+  return res;
+}
+
+export async function claimInitialAdminPersistentAsync(
+  input: { email: string; password: string; name?: string },
+  options?: { fetchImpl?: typeof fetch }
+) {
+  await kvHydrateAllAuthUsersAsync();
+  const res = await claimInitialAdminPersistent(input, options);
+  if (res.user) {
+    await kvSyncClaimedAdminAsync();
+  }
+  return res;
+}
+
+export async function getAdminSetupStatusAsync() {
+  if (isSharedKvConfigured()) {
+    const rawAdmin = await kvGetString(KV_AUTH_ADMIN_KEY);
+    if (rawAdmin) {
+      const store = getAuthStore();
+      try {
+        store.claimedAdmin = JSON.parse(rawAdmin) as AuthUserRecord;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return getAdminSetupStatus();
+}
+
