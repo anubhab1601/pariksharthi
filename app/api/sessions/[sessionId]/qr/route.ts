@@ -39,9 +39,16 @@ export async function POST(
     const issued = await issueDynamicQRTokenAsync(sessionId, { manualRefresh });
     if (issued.error || !issued.token) {
       const notFound = /not found/i.test(issued.error ?? '');
+      const isClosed = /closed/i.test(issued.error ?? '');
       return NextResponse.json(
-        { error: issued.error ?? 'Unable to generate classroom QR token.' },
-        { status: notFound ? 404 : 400 }
+        {
+          ...(isClosed ? { code: 'SESSION_CLOSED' } : {}),
+          error: issued.error ?? 'Unable to generate classroom QR token.',
+        },
+        {
+          status: notFound ? 404 : isClosed ? 409 : 400,
+          headers: { 'Cache-Control': 'no-store, max-age=0' },
+        }
       );
     }
 
@@ -69,15 +76,18 @@ export async function POST(
           },
         });
 
-    return NextResponse.json({
-      token: issued.token,
-      joinUrl,
-      ...(qrDataUrl ? { qrDataUrl } : {}),
-      expiresAt: issued.expiresAt,
-      serverNow: issued.serverNow,
-      ttlSeconds: issued.ttlSeconds,
-      session: issued.session,
-    });
+    return NextResponse.json(
+      {
+        token: issued.token,
+        joinUrl,
+        ...(qrDataUrl ? { qrDataUrl } : {}),
+        expiresAt: issued.expiresAt,
+        serverNow: issued.serverNow,
+        ttlSeconds: issued.ttlSeconds,
+        ...(issued.session ? { session: issued.session } : {}),
+      },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
   } catch {
     return NextResponse.json(
       { error: 'Failed to generate classroom QR image.' },

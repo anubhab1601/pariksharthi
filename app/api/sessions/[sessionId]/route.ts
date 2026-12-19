@@ -42,7 +42,9 @@ export async function GET(
         { status: 403 }
       );
     }
-    return NextResponse.json(details);
+    return NextResponse.json(details, {
+      headers: { 'Cache-Control': 'no-store, max-age=0' },
+    });
   } catch {
     return NextResponse.json(
       { error: 'Unable to load classroom session details.' },

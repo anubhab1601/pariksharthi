@@ -142,13 +142,43 @@ export default function ClassroomQRDisplayPage() {
       setQrToken(payload.token);
       setSecondsLeft(ttl);
       if (payload.session) {
-        applySessionSync(payload.session);
+        const incoming = payload.session;
+        const now = Date.now();
+        if (typeof incoming.serverNow === 'number') {
+          setClockOffsetMs(computeClockOffsetMs(incoming.serverNow, now));
+        }
+        setClockNow(now);
+        setSession((prev) => {
+          if (!prev || prev.id !== incoming.id) return incoming;
+          // Preserve live roster counters fetched by GET /api/sessions/[id]; QR rotation only carries fresh metadata
+          return {
+            ...incoming,
+            joinedCount: Math.max(prev.joinedCount, incoming.joinedCount),
+            waitingCount:
+              incoming.joinedCount >= prev.joinedCount
+                ? incoming.waitingCount
+                : prev.waitingCount,
+            inProgressCount:
+              incoming.joinedCount >= prev.joinedCount
+                ? incoming.inProgressCount
+                : prev.inProgressCount,
+            flaggedCount:
+              incoming.joinedCount >= prev.joinedCount
+                ? incoming.flaggedCount
+                : prev.flaggedCount,
+            submittedCount: Math.max(prev.submittedCount, incoming.submittedCount),
+            disconnectedCount:
+              incoming.joinedCount >= prev.joinedCount
+                ? incoming.disconnectedCount
+                : prev.disconnectedCount,
+          };
+        });
       } else if (typeof payload.serverNow === 'number') {
         setClockOffsetMs(computeClockOffsetMs(payload.serverNow, Date.now()));
       }
       setErrorMsg(null);
     },
-    [applySessionSync]
+    []
   );
 
   const currentSessionId = session?.id;
@@ -324,6 +354,11 @@ export default function ClassroomQRDisplayPage() {
       }
 
       if (!attempt.qr) {
+        if (attempt.status === 409 || /closed/i.test(attempt.error || '')) {
+          setSession((prev) => (prev ? { ...prev, status: 'Closed' } : prev));
+          setErrorMsg(null);
+          return null;
+        }
         setErrorMsg(attempt.error || 'Unable to refresh QR code.');
         return null;
       }
@@ -512,10 +547,16 @@ export default function ClassroomQRDisplayPage() {
         }
       }
     };
+    const initial = window.setTimeout(() => {
+      void pollOnce();
+    }, 0);
     const poller = window.setInterval(() => {
       void pollOnce();
     }, 5000);
-    return () => window.clearInterval(poller);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(poller);
+    };
   }, [
     session?.id,
     session?.status,

@@ -26,17 +26,23 @@ export async function GET(req: NextRequest) {
     const queryTeacherEmail = req.nextUrl.searchParams.get('teacherEmail')?.trim().toLowerCase();
 
     if (actor.role === 'admin') {
-      return NextResponse.json({
-        sessions: await listClassroomSessionsAsync({
-          teacherEmail: queryTeacherEmail || undefined,
-          includeAll: !queryTeacherEmail,
-        }),
-      });
+      return NextResponse.json(
+        {
+          sessions: await listClassroomSessionsAsync({
+            teacherEmail: queryTeacherEmail || undefined,
+            includeAll: !queryTeacherEmail,
+          }),
+        },
+        { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+      );
     }
 
-    return NextResponse.json({
-      sessions: await listClassroomSessionsAsync({ teacherEmail: actor.email }),
-    });
+    return NextResponse.json(
+      {
+        sessions: await listClassroomSessionsAsync({ teacherEmail: actor.email }),
+      },
+      { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
   } catch {
     return NextResponse.json(
       { error: 'Unable to load classroom sessions.' },

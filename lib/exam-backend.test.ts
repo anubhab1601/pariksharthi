@@ -881,6 +881,11 @@ test('Redis command amplification stays minimal for QR rotation and attempt stat
     assert.equal(ownerMeta?.teacherEmail, 'opt@cgu-odisha.ac.in');
     const rotated = await issueDynamicQRTokenAsync(sessionId);
     assert.ok(rotated.token);
+    assert.equal(
+      rotated.session,
+      undefined,
+      'cold auto-rotate must omit session snapshot so it never overwrites live Joined count with 0'
+    );
 
     assert.equal(cmdLog.filter((op) => op === 'GET').length, 1);
     assert.equal(cmdLog.filter((op) => op === 'SMEMBERS').length, 0);
@@ -892,6 +897,12 @@ test('Redis command amplification stays minimal for QR rotation and attempt stat
     await getSessionOwnerMetaAsync(sessionId);
     await issueDynamicQRTokenAsync(sessionId);
     assert.equal(cmdLog.length, 0);
+
+    // Manual refresh hydrates attempts so joined/waiting lobby counts stay accurate and attemptIds aren't lost
+    const manualQr = await issueDynamicQRTokenAsync(sessionId, { manualRefresh: true });
+    assert.ok(manualQr.token);
+    assert.equal(manualQr.session?.joinedCount, 1);
+    assert.equal(manualQr.session?.waitingCount, 1);
 
     // 2. Cold attempt read must NOT write back to Redis, and repeat read within 3s uses cache
     resetExamBackendForTests();

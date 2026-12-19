@@ -3136,13 +3136,30 @@ export async function issueDynamicQRTokenAsync(
   session?: PublicClassroomSession;
   error?: string;
 }> {
-  await kvSyncSessionMetaOnly(sessionId, { force: Boolean(options?.manualRefresh) });
+  if (options?.manualRefresh) {
+    await kvSyncSessionAndAttempts(sessionId, { force: true });
+  } else {
+    await kvSyncSessionMetaOnly(sessionId);
+  }
   const res = issueDynamicQRToken(sessionId, options);
   if (options?.manualRefresh && res.session) {
     const state = initBackend();
     const stored = state.sessions.get(sessionId);
     if (stored) {
       await kvPersistSessionMeta(stored);
+    }
+    return res;
+  }
+  // Auto-rotation reads metadata only (1 cached GET) to minimize Redis commands;
+  // omit stale roster counts when attempts weren't hydrated on this instance.
+  if (isSharedKvConfigured()) {
+    const lastFullSync = getKvCache().sessionFullAt.get(sessionId) ?? 0;
+    const hasFreshRoster = Date.now() - lastFullSync < KV_SESSION_FULL_CACHE_TTL_MS;
+    if (!hasFreshRoster) {
+      return {
+        ...res,
+        session: undefined,
+      };
     }
   }
   return res;
