@@ -24,6 +24,7 @@ export async function GET(req: NextRequest) {
     }
 
     const queryTeacherEmail = req.nextUrl.searchParams.get('teacherEmail')?.trim().toLowerCase();
+    const force = req.nextUrl.searchParams.get('fresh') === '1';
 
     if (actor.role === 'admin') {
       return NextResponse.json(
@@ -31,6 +32,7 @@ export async function GET(req: NextRequest) {
           sessions: await listClassroomSessionsAsync({
             teacherEmail: queryTeacherEmail || undefined,
             includeAll: !queryTeacherEmail,
+            force,
           }),
         },
         { headers: { 'Cache-Control': 'no-store, max-age=0' } }
@@ -39,7 +41,10 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json(
       {
-        sessions: await listClassroomSessionsAsync({ teacherEmail: actor.email }),
+        sessions: await listClassroomSessionsAsync({
+          teacherEmail: actor.email,
+          force,
+        }),
       },
       { headers: { 'Cache-Control': 'no-store, max-age=0' } }
     );

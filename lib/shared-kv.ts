@@ -124,10 +124,14 @@ export async function kvSRem(key: string, ...members: string[]): Promise<void> {
   await execCommand(['SREM', key, ...members]);
 }
 
-export async function kvSMembers(key: string): Promise<string[]> {
+export async function kvSMembersOrNull(key: string): Promise<string[] | null> {
   const res = await execCommand(['SMEMBERS', key]);
-  if (!Array.isArray(res)) return [];
+  if (!Array.isArray(res)) return null;
   return res.filter((v): v is string => typeof v === 'string');
+}
+
+export async function kvSMembers(key: string): Promise<string[]> {
+  return (await kvSMembersOrNull(key)) ?? [];
 }
 
 export async function kvHGet(key: string, field: string): Promise<string | null> {

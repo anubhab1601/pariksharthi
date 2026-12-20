@@ -43,39 +43,55 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
     examinationsRef.current = examinations;
   }, [examinations]);
 
-  const syncActiveSessions = useCallback(async () => {
-    if (!authReady || !isTeacher) return;
-    const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
-    const res = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>('/api/sessions', {
-      cache: 'no-store',
-      headers,
-    });
-    if (!res.ok || !res.data?.sessions) return;
-
-    const sessions = res.data.sessions;
-    const activeSessions = sessions.filter((s) => s.status !== 'Closed');
-    setServerActiveLiveCount(activeSessions.length);
-
-    // Reconcile any local examination still marked Live whose server session has closed
-    const activeExamIds = new Set(activeSessions.map((s) => s.examId));
-    const closedByExamId = new Map<string, PublicClassroomSession>();
-    for (const s of sessions) {
-      if (s.status === 'Closed' && !activeExamIds.has(s.examId)) {
-        closedByExamId.set(s.examId, s);
+  const syncActiveSessions = useCallback(
+    async (options?: { fresh?: boolean; deletedExamId?: string }) => {
+      if (!authReady || !isTeacher) return;
+      if (options?.deletedExamId) {
+        setServerActiveLiveCount((prev) =>
+          prev !== null ? Math.max(0, prev - 1) : prev
+        );
       }
-    }
-    for (const exam of examinationsRef.current) {
-      if (exam.status === 'Live' && !activeExamIds.has(exam.id)) {
-        const closedSession = closedByExamId.get(exam.id);
-        if (closedSession) {
-          updateExamination(exam.id, {
-            status: 'Completed',
-            resultsPublished: closedSession.resultsPublished,
-          });
+      const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
+      const url = options?.fresh ? '/api/sessions?fresh=1' : '/api/sessions';
+      const res = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>(url, {
+        cache: 'no-store',
+        headers,
+      });
+      if (!res.ok || !res.data?.sessions) return;
+
+      const sessions = options?.deletedExamId
+        ? res.data.sessions.filter((s) => s.examId !== options.deletedExamId)
+        : res.data.sessions;
+      const activeSessions = sessions.filter((s) => s.status !== 'Closed');
+      setServerActiveLiveCount(activeSessions.length);
+
+      // Reconcile any local examination still marked Live whose server session has closed or been deleted
+      const activeExamIds = new Set(activeSessions.map((s) => s.examId));
+      const closedByExamId = new Map<string, PublicClassroomSession>();
+      for (const s of sessions) {
+        if (s.status === 'Closed' && !activeExamIds.has(s.examId)) {
+          closedByExamId.set(s.examId, s);
         }
       }
-    }
-  }, [authReady, isTeacher, authToken, updateExamination]);
+      for (const exam of examinationsRef.current) {
+        if (exam.status === 'Live' && !activeExamIds.has(exam.id)) {
+          const closedSession = closedByExamId.get(exam.id);
+          if (closedSession) {
+            updateExamination(exam.id, {
+              status: 'Completed',
+              resultsPublished: closedSession.resultsPublished,
+            });
+          } else {
+            updateExamination(exam.id, {
+              status: 'Completed',
+              activeSessionId: undefined,
+            });
+          }
+        }
+      }
+    },
+    [authReady, isTeacher, authToken, updateExamination]
+  );
 
   useEffect(() => {
     if (!authReady || !isTeacher) return;
@@ -86,8 +102,9 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
     const initial = window.setTimeout(() => {
       void syncActiveSessions();
     }, 0);
-    const onSessionsChanged = () => {
-      void syncActiveSessions();
+    const onSessionsChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ fresh?: boolean; deletedExamId?: string }>).detail;
+      void syncActiveSessions({ fresh: true, deletedExamId: detail?.deletedExamId });
     };
     window.addEventListener('pariksharthi:sessions-changed', onSessionsChanged);
     if (isRealtimeRoute) {
@@ -107,10 +124,7 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, isTeacher, pathname, syncActiveSessions]);
 
-  const liveCount =
-    serverActiveLiveCount !== null
-      ? serverActiveLiveCount
-      : examinations.filter((e) => e.status === 'Live').length;
+  const liveCount = serverActiveLiveCount ?? 0;
 
   const navItems: NavItem[] = [
     {

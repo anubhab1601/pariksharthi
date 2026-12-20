@@ -58,6 +58,8 @@ export default function StrictStudentExamPage() {
   const [earlySubmitModalOpen, setEarlySubmitModalOpen] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [advancing, setAdvancing] = useState<boolean>(false);
+  const [leavingLobby, setLeavingLobby] = useState<boolean>(false);
+  const [lobbyError, setLobbyError] = useState<string | null>(null);
 
   // Anti-cheat UI state
   const [examStarted, setExamStarted] = useState<boolean>(false);
@@ -781,6 +783,54 @@ export default function StrictStudentExamPage() {
           <p className="font-body text-xs text-on-surface-variant">
             Keep this page open — your exam will unlock automatically the moment faculty starts the session.
           </p>
+
+          {lobbyError && (
+            <p role="alert" className="text-xs font-medium text-error">
+              {lobbyError}
+            </p>
+          )}
+
+          <button
+            type="button"
+            disabled={leavingLobby}
+            onClick={async () => {
+              if (leavingLobby) return;
+              setLeavingLobby(true);
+              setLobbyError(null);
+              const res = await safeFetchJson<{ ok?: boolean; error?: string }>(
+                `/api/attempts/${attemptId}`,
+                { method: 'DELETE' }
+              );
+              if (res.ok || res.status === 404) {
+                router.replace('/student');
+                return;
+              }
+              if (res.status === 409) {
+                const latest = await safeFetchJson<{ attempt?: PublicStudentAttempt }>(
+                  `/api/attempts/${attemptId}`,
+                  { cache: 'no-store' }
+                );
+                if (latest.ok && latest.data?.attempt) {
+                  syncFromServerAttempt(latest.data.attempt);
+                }
+                setLobbyError('Exam has just started — you cannot leave the lobby now.');
+                setLeavingLobby(false);
+                return;
+              }
+              setLobbyError(res.error || 'Unable to leave the lobby. Please try again.');
+              setLeavingLobby(false);
+            }}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded border border-outline-variant bg-surface-container-lowest hover:border-error hover:text-error font-label text-xs font-semibold text-on-surface transition-colors disabled:opacity-60"
+          >
+            {leavingLobby ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                <span>Leaving lobby...</span>
+              </>
+            ) : (
+              <span>Leave Lobby &amp; Return to Dashboard</span>
+            )}
+          </button>
         </div>
       </div>
     );

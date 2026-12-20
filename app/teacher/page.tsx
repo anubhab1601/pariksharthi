@@ -34,9 +34,9 @@ export default function TeacherDashboardPage() {
   useEffect(() => {
     let active = true;
     const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
-    const loadLiveBoard = async () => {
+    const loadLiveBoard = async (fresh = false) => {
       const listRes = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>(
-        '/api/sessions',
+        fresh ? '/api/sessions?fresh=1' : '/api/sessions',
         { cache: 'no-store', credentials: 'include', headers }
       );
       if (!active || !listRes.ok) return;
@@ -70,18 +70,23 @@ export default function TeacherDashboardPage() {
     };
 
     void loadLiveBoard();
+    const onSessionsChanged = () => {
+      void loadLiveBoard(true);
+    };
+    window.addEventListener('pariksharthi:sessions-changed', onSessionsChanged);
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void loadLiveBoard();
     }, 20000);
     return () => {
       active = false;
+      window.removeEventListener('pariksharthi:sessions-changed', onSessionsChanged);
       window.clearInterval(timer);
     };
   }, [authToken]);
 
   const effectiveExaminations = useMemo(() => {
-    if (!sessionsLoaded || sessions.length === 0) return examinations;
+    if (!sessionsLoaded) return examinations;
     const latestByExamId = new Map<string, PublicClassroomSession>();
     for (const s of sessions) {
       const prev = latestByExamId.get(s.examId);
@@ -91,7 +96,12 @@ export default function TeacherDashboardPage() {
     }
     return examinations.map((ex) => {
       const sess = latestByExamId.get(ex.id);
-      if (!sess) return ex;
+      if (!sess) {
+        if (ex.status === 'Live') {
+          return { ...ex, status: 'Completed' as const, activeSessionId: undefined };
+        }
+        return ex;
+      }
       const nextStatus: typeof ex.status =
         sess.status === 'Closed' ? 'Completed' : 'Live';
       return {

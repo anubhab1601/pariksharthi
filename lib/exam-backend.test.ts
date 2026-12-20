@@ -8,6 +8,7 @@ import {
   createOrStartClassroomSession,
   createOrStartClassroomSessionAsync,
   deleteClassroomSessionsByExamId,
+  deleteClassroomSessionsByExamIdAsync,
   getAttemptStateAsync,
   getClassroomSessionDetails,
   getClassroomSessionDetailsAsync,
@@ -17,6 +18,7 @@ import {
   issueDynamicQRTokenAsync,
   joinSessionWithQRToken,
   joinSessionWithQRTokenAsync,
+  leaveWaitingAttemptAsync,
   listClassroomSessionsAsync,
   listPublishedResultsForStudent,
   listPublishedResultsForStudentAsync,
@@ -947,6 +949,180 @@ test('Redis command amplification stays minimal for QR rotation and attempt stat
     const submittedRead1 = await getAttemptStateAsync(attemptId);
     assert.equal(submittedRead1?.status, 'submitted');
     assert.equal(cmdLog.filter((op) => op === 'SET').length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetExamBackendForTests();
+    cleanupExamTestFiles(storeFile);
+    delete process.env.EXAM_STORE_FILENAME;
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+  }
+});
+
+test('leaving waiting lobby decrements Joined count across Lambdas, blocks leaving once Live, and deleting a live exam purges warm ghost sessions', async () => {
+  const kvStore = new Map<string, string>();
+  const kvSets = new Map<string, Set<string>>();
+  const originalFetch = globalThis.fetch;
+
+  const execRedisCmd = (cmd: unknown[]) => {
+    const op = String(cmd[0] ?? '').toUpperCase();
+    if (op === 'GET') {
+      return kvStore.get(String(cmd[1])) ?? null;
+    }
+    if (op === 'SET') {
+      kvStore.set(String(cmd[1]), String(cmd[2]));
+      return 'OK';
+    }
+    if (op === 'EXPIRE') {
+      return 1;
+    }
+    if (op === 'MGET') {
+      return cmd.slice(1).map((k) => kvStore.get(String(k)) ?? null);
+    }
+    if (op === 'DEL') {
+      let n = 0;
+      for (const k of cmd.slice(1)) {
+        const key = String(k);
+        if (kvStore.delete(key) || kvSets.delete(key)) n++;
+      }
+      return n;
+    }
+    if (op === 'SADD') {
+      const key = String(cmd[1]);
+      let set = kvSets.get(key);
+      if (!set) {
+        set = new Set<string>();
+        kvSets.set(key, set);
+      }
+      let added = 0;
+      for (const m of cmd.slice(2)) {
+        const val = String(m);
+        if (!set.has(val)) {
+          set.add(val);
+          added++;
+        }
+      }
+      return added;
+    }
+    if (op === 'SREM') {
+      const set = kvSets.get(String(cmd[1]));
+      if (!set) return 0;
+      let removed = 0;
+      for (const m of cmd.slice(2)) {
+        if (set.delete(String(m))) removed++;
+      }
+      return removed;
+    }
+    if (op === 'SMEMBERS') {
+      const set = kvSets.get(String(cmd[1]));
+      return set ? Array.from(set) : [];
+    }
+    return null;
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url === 'https://mock-kv.upstash.io/pipeline') {
+      const cmds = JSON.parse(String(init?.body ?? '[]')) as unknown[][];
+      return new Response(JSON.stringify(cmds.map((c) => ({ result: execRedisCmd(c) }))), {
+        status: 200,
+      });
+    }
+    if (url === 'https://mock-kv.upstash.io') {
+      const cmd = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+      return new Response(JSON.stringify({ result: execRedisCmd(cmd) }), { status: 200 });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  const storeFile = makeTempExamStoreName();
+  process.env.EXAM_STORE_FILENAME = storeFile;
+  process.env.UPSTASH_REDIS_REST_URL = 'https://mock-kv.upstash.io';
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token';
+  resetExamBackendForTests();
+
+  try {
+    const { exam, questions } = buildSampleExamAndQuestions();
+    const created = await createOrStartClassroomSessionAsync({
+      exam,
+      questions,
+      teacherName: 'Prof. Lobby',
+      teacherEmail: 'lobby@cgu-odisha.ac.in',
+      status: 'Waiting for Students',
+    });
+    const sessionId = created.session!.id;
+    const qr1 = await issueDynamicQRTokenAsync(sessionId);
+
+    const joined = await joinSessionWithQRTokenAsync({
+      rawToken: qr1.token!,
+      studentId: 'stu-leave-1',
+      studentName: 'Sanya Roy',
+      rollNo: '2401088888',
+    });
+    assert.ok(joined.attempt?.id);
+
+    const beforeLeave = await getClassroomSessionDetailsAsync(sessionId);
+    assert.equal(beforeLeave?.session.joinedCount, 1);
+    assert.equal(beforeLeave?.session.waitingCount, 1);
+
+    // Student leaves waiting lobby
+    const left = await leaveWaitingAttemptAsync(joined.attempt.id);
+    assert.equal(left.ok, true);
+    assert.equal(left.joinedCount, 0);
+    assert.equal(left.waitingCount, 0);
+
+    // Separate cold instance confirms Joined count is 0 and attempt is gone
+    cleanupExamTestFiles(storeFile);
+    resetExamBackendForTests();
+    const afterLeave = await getClassroomSessionDetailsAsync(sessionId);
+    assert.equal(afterLeave?.session.joinedCount, 0);
+    assert.equal(afterLeave?.session.waitingCount, 0);
+
+    // Rejoin while still waiting, then faculty starts Live -> leaving is blocked (409)
+    const qr2 = await issueDynamicQRTokenAsync(sessionId);
+    const rejoined = await joinSessionWithQRTokenAsync({
+      rawToken: qr2.token!,
+      studentId: 'stu-leave-1',
+      studentName: 'Sanya Roy',
+      rollNo: '2401088888',
+    });
+    assert.ok(rejoined.attempt?.id);
+    await updateClassroomSessionStatusAsync(sessionId, 'Live');
+
+    const blockedLeave = await leaveWaitingAttemptAsync(rejoined.attempt.id);
+    assert.equal(blockedLeave.httpStatus, 409);
+
+    // Warm instance has the live session loaded
+    const warmBeforeDelete = await listClassroomSessionsAsync({ includeAll: true, force: true });
+    assert.equal(warmBeforeDelete.length, 1);
+
+    // Delete session directly in Redis (simulating deletion on another Lambda)
+    kvStore.delete(`prk:v1:exam:session:${sessionId}`);
+    kvStore.delete(`prk:v1:exam:attempt:${rejoined.attempt.id}`);
+    kvStore.delete(`prk:v1:exam:active:${exam.id}`);
+    kvSets.delete('prk:v1:exam:sessions-index');
+    kvSets.delete(`prk:v1:exam:session-attempts:${sessionId}`);
+
+    // Warm instance forcing fresh list MUST purge the ghost session immediately (no stuck "1 live")
+    const afterDeleteList = await listClassroomSessionsAsync({ includeAll: true, force: true });
+    assert.equal(afterDeleteList.length, 0);
+
+    // Deleting via deleteClassroomSessionsByExamIdAsync cleans up cleanly too
+    const created2 = await createOrStartClassroomSessionAsync({
+      exam,
+      questions,
+      teacherName: 'Prof. Lobby',
+      teacherEmail: 'lobby@cgu-odisha.ac.in',
+      status: 'Live',
+    });
+    assert.ok(created2.session?.id);
+    const delRes = await deleteClassroomSessionsByExamIdAsync({
+      examId: exam.id,
+      sessionId: created2.session.id,
+      actorEmail: 'lobby@cgu-odisha.ac.in',
+    });
+    assert.equal(delRes.deletedCount, 1);
+    assert.equal((await listClassroomSessionsAsync({ includeAll: true, force: true })).length, 0);
   } finally {
     globalThis.fetch = originalFetch;
     resetExamBackendForTests();

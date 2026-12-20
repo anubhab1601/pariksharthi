@@ -16,7 +16,7 @@ import {
   kvGetString,
   kvMGetStrings,
   kvPipeline,
-  kvSMembers,
+  kvSMembersOrNull,
   kvSRem,
   kvSetString,
 } from './shared-kv';
@@ -2592,6 +2592,25 @@ async function kvSyncSessionAndAttempts(
 
     const rawSessionStr = pipe && typeof pipe[0] === 'string' ? pipe[0] : null;
     if (!rawSessionStr) {
+      // If Redis responded cleanly and reported this session key missing, purge stale local ghost state
+      if (Array.isArray(pipe) && pipe[0] === null) {
+        const stale = state.sessions.get(sessionId);
+        if (stale) {
+          for (const aId of stale.attemptIds) {
+            state.attempts.delete(aId);
+            cache.attemptAt.delete(aId);
+            cache.attemptSessionId.delete(aId);
+          }
+          if (state.activeSessionByExamId.get(stale.exam.id) === stale.id) {
+            state.activeSessionByExamId.delete(stale.exam.id);
+          }
+          state.sessions.delete(sessionId);
+          cache.sessionFullAt.delete(sessionId);
+          cache.sessionMetaAt.delete(sessionId);
+          persistBackendState(state);
+        }
+        return null;
+      }
       return state.sessions.get(sessionId) ?? null;
     }
 
@@ -2664,8 +2683,35 @@ async function kvHydrateAllSessions(options?: { force?: boolean }): Promise<void
 
   return coalesceKvRead('all-sessions', async () => {
     const state = initBackend();
-    const sessionIds = await kvSMembers(KV_SESSIONS_INDEX);
+    const sessionIds = await kvSMembersOrNull(KV_SESSIONS_INDEX);
+    if (sessionIds === null) {
+      // Transient Redis error: keep existing memory state
+      return;
+    }
+
+    const authoritativeIds = new Set(sessionIds);
+    let prunedAnyLocal = false;
+    for (const [localId, localSess] of Array.from(state.sessions.entries())) {
+      if (!authoritativeIds.has(localId)) {
+        for (const aId of localSess.attemptIds) {
+          state.attempts.delete(aId);
+          cache.attemptAt.delete(aId);
+          cache.attemptSessionId.delete(aId);
+        }
+        if (state.activeSessionByExamId.get(localSess.exam.id) === localId) {
+          state.activeSessionByExamId.delete(localSess.exam.id);
+        }
+        state.sessions.delete(localId);
+        cache.sessionFullAt.delete(localId);
+        cache.sessionMetaAt.delete(localId);
+        prunedAnyLocal = true;
+      }
+    }
+
     if (sessionIds.length === 0) {
+      if (prunedAnyLocal) {
+        persistBackendState(state);
+      }
       cache.allSessionsAt = Date.now();
       return;
     }
@@ -2699,6 +2745,27 @@ async function kvHydrateAllSessions(options?: { force?: boolean }): Promise<void
         parsedEntries.push({ session: sess, attemptIds: mergedIds });
       } catch {
         expiredSessionIds.push(sessionIds[i]);
+      }
+    }
+
+    // Also drop any expired/malformed session IDs from local state so deleted/expired exams never linger
+    if (expiredSessionIds.length > 0) {
+      for (const expId of expiredSessionIds) {
+        const stale = state.sessions.get(expId);
+        if (stale) {
+          for (const aId of stale.attemptIds) {
+            state.attempts.delete(aId);
+            cache.attemptAt.delete(aId);
+            cache.attemptSessionId.delete(aId);
+          }
+          if (state.activeSessionByExamId.get(stale.exam.id) === expId) {
+            state.activeSessionByExamId.delete(stale.exam.id);
+          }
+          state.sessions.delete(expId);
+          cache.sessionFullAt.delete(expId);
+          cache.sessionMetaAt.delete(expId);
+          prunedAnyLocal = true;
+        }
       }
     }
 
@@ -2960,8 +3027,9 @@ async function kvPersistSingleAttempt(
 export async function listClassroomSessionsAsync(options?: {
   teacherEmail?: string;
   includeAll?: boolean;
+  force?: boolean;
 }): Promise<PublicClassroomSession[]> {
-  await kvHydrateAllSessions();
+  await kvHydrateAllSessions({ force: options?.force });
   return listClassroomSessions(options);
 }
 
@@ -3272,6 +3340,77 @@ export async function getAttemptStateAsync(
     }
   }
   return result;
+}
+
+export async function leaveWaitingAttemptAsync(attemptId: string): Promise<{
+  ok?: boolean;
+  sessionId?: string;
+  joinedCount?: number;
+  waitingCount?: number;
+  error?: string;
+  httpStatus?: number;
+}> {
+  await kvHydrateAttemptAndSession(attemptId, { force: true });
+  const state = initBackend();
+  const attempt = state.attempts.get(attemptId);
+  if (!attempt) {
+    return { error: 'Examination attempt not found.', httpStatus: 404 };
+  }
+  const sessionId = attempt.sessionId;
+  await kvSyncSessionAndAttempts(sessionId, { force: true });
+
+  const freshAttempt = state.attempts.get(attemptId);
+  const session = state.sessions.get(sessionId);
+  if (!freshAttempt) {
+    return { error: 'Examination attempt not found.', httpStatus: 404 };
+  }
+  if (!session) {
+    state.attempts.delete(attemptId);
+    invalidateKvAttemptCache(attemptId);
+    persistBackendState(state);
+    if (isSharedKvConfigured()) {
+      await kvDelKeys(kvAttemptKey(attemptId));
+    }
+    return { ok: true, sessionId, joinedCount: 0, waitingCount: 0 };
+  }
+
+  evaluateSessionAutoRelease(session, Date.now());
+  if (freshAttempt.status !== 'waiting' || session.status !== 'Waiting for Students') {
+    return {
+      error: 'Cannot leave the lobby because the examination has already started or ended.',
+      httpStatus: 409,
+    };
+  }
+
+  const identityLabel = resolveAttemptIdentity(freshAttempt).formatted;
+  state.attempts.delete(attemptId);
+  session.attemptIds = session.attemptIds.filter((id) => id !== attemptId);
+  session.activityLogs.unshift({
+    id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: Date.now(),
+    message: `${identityLabel} left the waiting lobby.`,
+  });
+  persistBackendState(state);
+
+  invalidateKvAttemptCache(attemptId);
+  getKvCache().attemptSessionId.delete(attemptId);
+  invalidateKvSessionCache(sessionId);
+
+  if (isSharedKvConfigured()) {
+    await kvPipeline([
+      ['DEL', kvAttemptKey(attemptId)],
+      ['SREM', kvSessionAttemptsKey(sessionId), attemptId],
+    ]);
+    await kvPersistSessionMeta(session);
+  }
+
+  const updated = toPublicSession(session);
+  return {
+    ok: true,
+    sessionId,
+    joinedCount: updated.joinedCount,
+    waitingCount: updated.waitingCount,
+  };
 }
 
 export async function handleAttemptActionAsync(input: {

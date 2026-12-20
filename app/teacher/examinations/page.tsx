@@ -109,13 +109,26 @@ export default function MyExaminationsPage() {
     setDeleteError(null);
     try {
       const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
-      await safeFetchJson<{ ok?: boolean; error?: string }>(
-        `/api/sessions?examId=${encodeURIComponent(deleteTarget.id)}`,
+      const params = new URLSearchParams({ examId: deleteTarget.id });
+      if (deleteTarget.activeSessionId) {
+        params.set('sessionId', deleteTarget.activeSessionId);
+      }
+      const delRes = await safeFetchJson<{ ok?: boolean; error?: string }>(
+        `/api/sessions?${params.toString()}`,
         { method: 'DELETE', headers }
       );
-      deleteExamination(deleteTarget.id);
-      window.dispatchEvent(new Event('pariksharthi:sessions-changed'));
+      if (!delRes.ok) {
+        setDeleteError(delRes.error || 'Unable to remove live examination session from server.');
+        return;
+      }
+      const deletedId = deleteTarget.id;
       const removedTitle = deleteTarget.title;
+      deleteExamination(deletedId);
+      window.dispatchEvent(
+        new CustomEvent('pariksharthi:sessions-changed', {
+          detail: { fresh: true, deletedExamId: deletedId },
+        })
+      );
       setDeleteTarget(null);
       setDeleteConfirmText('');
       setNotice(`Permanently deleted "${removedTitle}".`);

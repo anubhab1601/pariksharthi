@@ -115,11 +115,14 @@ export default function LiveMonitoringPage() {
         forceList || !selectedSessionId || nowMs - listFetchAtRef.current >= 24_000;
 
       if (shouldFetchList) {
-        const listRes = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>('/api/sessions', {
-          cache: 'no-store',
-          credentials: 'include',
-          headers,
-        });
+        const listRes = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>(
+          forceList ? '/api/sessions?fresh=1' : '/api/sessions',
+          {
+            cache: 'no-store',
+            credentials: 'include',
+            headers,
+          }
+        );
         if (listRes.ok && listRes.data?.sessions) {
           listFetchAtRef.current = Date.now();
           const nextSessions = listRes.data.sessions;
@@ -191,6 +194,11 @@ export default function LiveMonitoringPage() {
     const initial = window.setTimeout(() => {
       void fetchSessionsAndRoster();
     }, 0);
+    const onSessionsChanged = () => {
+      listFetchAtRef.current = 0;
+      void fetchSessionsAndRoster(true);
+    };
+    window.addEventListener('pariksharthi:sessions-changed', onSessionsChanged);
     const pollIntervalMs = selectedSessionStatus === 'Waiting for Students' ? 3000 : 8000;
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
@@ -198,6 +206,7 @@ export default function LiveMonitoringPage() {
     }, pollIntervalMs);
     return () => {
       window.clearTimeout(initial);
+      window.removeEventListener('pariksharthi:sessions-changed', onSessionsChanged);
       window.clearInterval(interval);
     };
   }, [fetchSessionsAndRoster, selectedSessionStatus]);
