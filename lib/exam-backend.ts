@@ -38,7 +38,8 @@ import {
 export const QR_DISPLAY_TTL_SECONDS = 10;
 // Visual QR rotates every 10s; allow only 2s total scan-to-server margin so shared screenshots expire immediately after the 10s classroom window
 export const QR_MAX_ACCEPTANCE_MS = 12_000;
-const WAITING_DISCONNECT_GRACE_MS = 180_000;
+const WAITING_DISCONNECT_GRACE_MS = 300_000;
+const LIVE_DISCONNECT_GRACE_MS = 120_000;
 // Automatically expire Redis/KV classroom session data to stay well inside free-tier storage/bandwidth limits
 export const KV_ACTIVE_SESSION_TTL_SECONDS = 24 * 60 * 60; // 24 hours safety TTL for live/abandoned sessions
 export function getKvClosedSessionTtlSeconds(): number {
@@ -424,7 +425,7 @@ function getAttemptLiveStatus(
     if (now - attempt.lastSeenAt > WAITING_DISCONNECT_GRACE_MS) return 'Disconnected';
     return 'Waiting';
   }
-  if (now - attempt.lastSeenAt > 45_000) return 'Disconnected';
+  if (now - attempt.lastSeenAt > LIVE_DISCONNECT_GRACE_MS) return 'Disconnected';
   if (attempt.violationsCount > 0) return 'Requires Attention';
   return 'In Progress';
 }
@@ -515,11 +516,8 @@ function toPublicSession(session: StoredClassroomSession): PublicClassroomSessio
     syncAttemptTimersInternal(a, session, now);
     const liveStatus = getAttemptLiveStatus(a, now);
     if (a.status === 'waiting') {
-      // Every non-submitted joined student waiting for Start Live stays counted in the lobby total
+      // Waiting students are counted cleanly in Waiting — never double-counted as Disconnected
       waitingCount += 1;
-      if (liveStatus === 'Disconnected') {
-        disconnectedCount += 1;
-      }
     } else if (liveStatus === 'Submitted') {
       submittedCount += 1;
     } else if (liveStatus === 'Disconnected') {
@@ -916,6 +914,7 @@ export function updateClassroomSessionStatus(
         attempt.questionDeadline = Math.min(sharedEndAt, now + firstQMs);
         releasedCount += 1;
       } else {
+        attempt.lastSeenAt = now;
         attempt.examDeadline = sharedEndAt;
         attempt.questionDeadline = Math.min(sharedEndAt, attempt.questionDeadline || now + firstQMs);
       }
@@ -934,6 +933,9 @@ export function updateClassroomSessionStatus(
     session.qrValidAfterMs = now + 1;
     session.exam = { ...session.exam, status: 'Completed' };
     state.exams.set(session.exam.id, session.exam);
+    if (state.activeSessionByExamId.get(session.exam.id) === session.id) {
+      state.activeSessionByExamId.delete(session.exam.id);
+    }
     session.activityLogs.unshift({
       id: `log-${now}-${Math.random().toString(36).slice(2, 6)}`,
       timestamp: now,
@@ -1016,6 +1018,9 @@ export function stopClassroomSessionEarly(sessionId: string): {
   session.qrValidAfterMs = now + 1;
   session.exam = { ...session.exam, status: 'Completed' };
   state.exams.set(session.exam.id, session.exam);
+  if (state.activeSessionByExamId.get(session.exam.id) === session.id) {
+    state.activeSessionByExamId.delete(session.exam.id);
+  }
 
   // Immediately expire any active QR tokens for this session
   for (const rec of state.qrTokens.values()) {
@@ -2577,8 +2582,8 @@ const KV_SESSION_FULL_CACHE_TTL_MS = 3_000;
 const KV_WAITING_POLL_CACHE_TTL_MS = 1_000;
 const KV_SESSION_META_CACHE_TTL_MS = 8_000;
 const KV_ATTEMPT_CACHE_TTL_MS = 3_000;
-const KV_WAITING_HEARTBEAT_WRITE_MS = 60_000;
-const KV_LIVE_HEARTBEAT_WRITE_MS = 25_000;
+const KV_WAITING_HEARTBEAT_WRITE_MS = 20_000;
+const KV_LIVE_HEARTBEAT_WRITE_MS = 10_000;
 
 function getKvCache(): KvReadCache {
   if (!globalThis.__pariksharthiKvCache) {
@@ -3133,8 +3138,14 @@ async function kvHydrateAttemptAndSession(
       return;
     }
     if (!att?.id) return;
-    state.attempts.set(att.id, att);
-    cache.attemptSessionId.set(att.id, att.sessionId);
+    // Never let a stale cached waiting snapshot regress an already in_progress or submitted attempt
+    const localAtt = state.attempts.get(att.id);
+    if (localAtt && attemptStatusRank(localAtt.status) > attemptStatusRank(att.status)) {
+      cache.attemptSessionId.set(localAtt.id, localAtt.sessionId);
+    } else {
+      state.attempts.set(att.id, att);
+      cache.attemptSessionId.set(att.id, att.sessionId);
+    }
 
     if (!rawSess && att.sessionId !== knownSessionId) {
       rawSess = await kvGetString(kvSessionKey(att.sessionId));
@@ -3292,6 +3303,19 @@ export async function createOrStartClassroomSessionAsync(input: {
   }
   if (input.preferredSessionId) {
     await kvSyncSessionAndAttempts(input.preferredSessionId, { force: true });
+  }
+  // If we still don't see an active session for this exam in local cache, check Redis index
+  // before ever creating a brand-new Waiting session (avoids accidental reset/duplicate session).
+  if (isSharedKvConfigured() && targetExamId) {
+    const localCheck = initBackend();
+    const hasLocalActive =
+      localCheck.activeSessionByExamId.has(targetExamId) ||
+      Array.from(localCheck.sessions.values()).some(
+        (s) => s.exam.id === targetExamId && s.status !== 'Closed'
+      );
+    if (!hasLocalActive) {
+      await kvHydrateAllSessions({ force: true });
+    }
   }
   const result = createOrStartClassroomSession(input);
   if (result.session) {
@@ -3476,30 +3500,15 @@ export async function issueDynamicQRTokenAsync(
   session?: PublicClassroomSession;
   error?: string;
 }> {
-  if (options?.manualRefresh) {
-    await kvSyncSessionAndAttempts(sessionId, { force: true });
-  } else {
-    await kvSyncSessionMetaOnly(sessionId);
-  }
+  // Always sync authoritative session + attempts on every QR refresh (both auto and manual)
+  // so joined, waiting, and submitted counts update instantaneously on every single QR cycle.
+  await kvSyncSessionAndAttempts(sessionId, { force: true });
   const res = issueDynamicQRToken(sessionId, options);
   if (options?.manualRefresh && res.session) {
     const state = initBackend();
     const stored = state.sessions.get(sessionId);
     if (stored) {
       await kvPersistSessionMeta(stored);
-    }
-    return res;
-  }
-  // Auto-rotation reads metadata only (1 cached GET) to minimize Redis commands;
-  // omit stale roster counts when attempts weren't hydrated on this instance.
-  if (isSharedKvConfigured()) {
-    const lastFullSync = getKvCache().sessionFullAt.get(sessionId) ?? 0;
-    const hasFreshRoster = Date.now() - lastFullSync < KV_SESSION_FULL_CACHE_TTL_MS;
-    if (!hasFreshRoster) {
-      return {
-        ...res,
-        session: undefined,
-      };
     }
   }
   return res;

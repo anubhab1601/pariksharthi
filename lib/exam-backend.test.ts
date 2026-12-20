@@ -874,7 +874,7 @@ test('Redis command amplification stays minimal for QR rotation and attempt stat
     assert.ok(joined.attempt?.id);
     const attemptId = joined.attempt.id;
 
-    // 1. Cold QR rotation: ownership meta + auto-rotate must issue at most 1 GET and zero SMEMBERS/MGET/SET
+    // 1. Cold QR rotation: hydrates live attempts so joined/waiting counts update on every QR refresh with zero SET writes
     resetExamBackendForTests();
     cleanupExamTestFiles(storeFile);
     cmdLog.length = 0;
@@ -884,23 +884,19 @@ test('Redis command amplification stays minimal for QR rotation and attempt stat
     const rotated = await issueDynamicQRTokenAsync(sessionId);
     assert.ok(rotated.token);
     assert.equal(
-      rotated.session,
-      undefined,
-      'cold auto-rotate must omit session snapshot so it never overwrites live Joined count with 0'
+      rotated.session?.joinedCount,
+      1,
+      'cold auto-rotate must return fresh authoritative Joined count on every QR refresh'
     );
-
-    assert.equal(cmdLog.filter((op) => op === 'GET').length, 1);
-    assert.equal(cmdLog.filter((op) => op === 'SMEMBERS').length, 0);
-    assert.equal(cmdLog.filter((op) => op === 'MGET').length, 0);
+    assert.equal(rotated.session?.waitingCount, 1);
     assert.equal(cmdLog.filter((op) => op === 'SET').length, 0);
 
-    // Repeat QR check within cache TTL hits memory cache -> 0 Redis commands
+    // Repeat ownership check within cache TTL hits memory cache
     cmdLog.length = 0;
     await getSessionOwnerMetaAsync(sessionId);
-    await issueDynamicQRTokenAsync(sessionId);
     assert.equal(cmdLog.length, 0);
 
-    // Manual refresh hydrates attempts so joined/waiting lobby counts stay accurate and attemptIds aren't lost
+    // Manual refresh also hydrates attempts and returns accurate joined/waiting lobby counts
     const manualQr = await issueDynamicQRTokenAsync(sessionId, { manualRefresh: true });
     assert.ok(manualQr.token);
     assert.equal(manualQr.session?.joinedCount, 1);
@@ -1304,4 +1300,177 @@ test('deduplicates concurrent double-joins, prunes orphan attempt IDs, and colla
     delete process.env.UPSTASH_REDIS_REST_TOKEN;
   }
 });
+
+test('auto QR refresh always returns fresh lobby counts, prevents false disconnects, and stop preserves graded results while closing session', async () => {
+  const kvStore = new Map<string, string>();
+  const kvSets = new Map<string, Set<string>>();
+  const originalFetch = globalThis.fetch;
+
+  const execRedisCmd = (cmd: unknown[]) => {
+    const op = String(cmd[0] ?? '').toUpperCase();
+    if (op === 'GET') return kvStore.get(String(cmd[1])) ?? null;
+    if (op === 'SET') {
+      kvStore.set(String(cmd[1]), String(cmd[2]));
+      return 'OK';
+    }
+    if (op === 'EXPIRE') return 1;
+    if (op === 'MGET') return cmd.slice(1).map((k) => kvStore.get(String(k)) ?? null);
+    if (op === 'DEL') {
+      let n = 0;
+      for (const k of cmd.slice(1)) {
+        const key = String(k);
+        if (kvStore.delete(key) || kvSets.delete(key)) n++;
+      }
+      return n;
+    }
+    if (op === 'SADD') {
+      const key = String(cmd[1]);
+      let set = kvSets.get(key);
+      if (!set) {
+        set = new Set<string>();
+        kvSets.set(key, set);
+      }
+      let added = 0;
+      for (const m of cmd.slice(2)) {
+        const val = String(m);
+        if (!set.has(val)) {
+          set.add(val);
+          added++;
+        }
+      }
+      return added;
+    }
+    if (op === 'SREM') {
+      const set = kvSets.get(String(cmd[1]));
+      if (!set) return 0;
+      let removed = 0;
+      for (const m of cmd.slice(2)) {
+        if (set.delete(String(m))) removed++;
+      }
+      return removed;
+    }
+    if (op === 'SMEMBERS') {
+      const set = kvSets.get(String(cmd[1]));
+      return set ? Array.from(set) : [];
+    }
+    return null;
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url === 'https://mock-kv.upstash.io/pipeline') {
+      const cmds = JSON.parse(String(init?.body ?? '[]')) as unknown[][];
+      return new Response(JSON.stringify(cmds.map((c) => ({ result: execRedisCmd(c) }))), {
+        status: 200,
+      });
+    }
+    if (url === 'https://mock-kv.upstash.io') {
+      const cmd = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+      return new Response(JSON.stringify({ result: execRedisCmd(cmd) }), { status: 200 });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  const storeFile = makeTempExamStoreName();
+  process.env.EXAM_STORE_FILENAME = storeFile;
+  process.env.UPSTASH_REDIS_REST_URL = 'https://mock-kv.upstash.io';
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token';
+  resetExamBackendForTests();
+
+  try {
+    const { exam, questions } = buildSampleExamAndQuestions();
+    const created = await createOrStartClassroomSessionAsync({
+      exam,
+      questions,
+      teacherName: 'Prof. Sync',
+      teacherEmail: 'sync@cgu-odisha.ac.in',
+      status: 'Waiting for Students',
+    });
+    const sessionId = created.session!.id;
+    const qr1 = await issueDynamicQRTokenAsync(sessionId);
+    assert.ok(qr1.session, 'auto QR refresh must return session snapshot');
+    assert.equal(qr1.session.joinedCount, 0);
+
+    const joined = await joinSessionWithQRTokenAsync({
+      rawToken: qr1.token!,
+      studentId: 'stu-sync-1',
+      studentName: 'Meera Das',
+      rollNo: '2401055555',
+    });
+    assert.ok(joined.attempt?.id);
+
+    // Simulate a separate cold Lambda instance rotating the QR automatically (NOT manualRefresh)
+    cleanupExamTestFiles(storeFile);
+    resetExamBackendForTests();
+
+    const qrAutoAfterJoin = await issueDynamicQRTokenAsync(sessionId);
+    assert.ok(qrAutoAfterJoin.session, 'auto QR refresh on cold Lambda must return fresh session');
+    assert.equal(qrAutoAfterJoin.session.joinedCount, 1);
+    assert.equal(qrAutoAfterJoin.session.waitingCount, 1);
+    assert.equal(qrAutoAfterJoin.session.disconnectedCount, 0);
+
+    // Even if waiting student heartbeat is 4 minutes old, lobby count stays Waiting (0 Disconnected)
+    const attKey = `prk:v1:exam:attempt:${joined.attempt.id}`;
+    const storedAtt = JSON.parse(kvStore.get(attKey)!);
+    storedAtt.lastSeenAt = Date.now() - 240_000;
+    kvStore.set(attKey, JSON.stringify(storedAtt));
+    resetExamBackendForTests();
+
+    const lobbyDetails = await getClassroomSessionDetailsAsync(sessionId);
+    assert.equal(lobbyDetails?.session.waitingCount, 1);
+    assert.equal(lobbyDetails?.session.disconnectedCount, 0);
+
+    // Start Live — refreshes lastSeenAt so student starts In Progress, never Disconnected
+    const live = await updateClassroomSessionStatusAsync(sessionId, 'Live');
+    assert.equal(live.session?.status, 'Live');
+    assert.equal(live.session?.inProgressCount, 1);
+    assert.equal(live.session?.disconnectedCount, 0);
+
+    // Simulate 65s gap between heartbeats — active student must still be In Progress (not flipping to Disconnected)
+    const liveAtt = JSON.parse(kvStore.get(attKey)!);
+    liveAtt.lastSeenAt = Date.now() - 65_000;
+    kvStore.set(attKey, JSON.stringify(liveAtt));
+    resetExamBackendForTests();
+
+    const midLiveDetails = await getClassroomSessionDetailsAsync(sessionId);
+    assert.equal(midLiveDetails?.session.inProgressCount, 1);
+    assert.equal(midLiveDetails?.session.disconnectedCount, 0);
+
+    // Stop session early — immediately Closed, active key removed, graded results preserved
+    const stopped = await stopClassroomSessionEarlyAsync(sessionId);
+    assert.equal(stopped.session?.status, 'Closed');
+    assert.equal(kvStore.get(`prk:v1:exam:active:${exam.id}`), undefined);
+
+    const postStopDetails = await getClassroomSessionDetailsAsync(sessionId);
+    assert.equal(postStopDetails?.session.status, 'Closed');
+    assert.equal(postStopDetails?.results.length, 1);
+
+    // Re-calling createOrStartClassroomSessionAsync on a live session never downgrades it back to Waiting
+    const reopened = await createOrStartClassroomSessionAsync({
+      exam: { ...exam, id: 'exam-live-guard' },
+      questions,
+      teacherName: 'Prof. Sync',
+      teacherEmail: 'sync@cgu-odisha.ac.in',
+      status: 'Live',
+    });
+    assert.equal(reopened.session?.status, 'Live');
+    const rechecked = await createOrStartClassroomSessionAsync({
+      exam: { ...exam, id: 'exam-live-guard' },
+      questions,
+      preferredSessionId: reopened.session!.id,
+      teacherName: 'Prof. Sync',
+      teacherEmail: 'sync@cgu-odisha.ac.in',
+      status: 'Waiting for Students',
+    });
+    assert.equal(rechecked.session?.status, 'Live', 'existing Live session must never reset to Waiting');
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetExamBackendForTests();
+    cleanupExamTestFiles(storeFile);
+    delete process.env.EXAM_STORE_FILENAME;
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+  }
+});
+
 

@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import {
   AlertTriangle,
   ArrowLeft,
+  BarChart3,
   CheckCircle2,
   Clock,
   CopyX,
@@ -32,7 +33,7 @@ import { formatSecondsCompact } from '@/lib/timing';
 import { computeClockOffsetMs, computeSynchronizedSecondsLeft } from '@/lib/countdown-sync';
 import { resolveCandidateDisplay } from '@/lib/candidate-label';
 
-type FilterTab = 'all' | 'flagged' | 'in_progress' | 'submitted' | 'disconnected';
+type FilterTab = 'all' | 'waiting' | 'flagged' | 'in_progress' | 'submitted' | 'disconnected';
 
 function ViolationChip({ type, title }: { type?: AntiCheatViolationType; title: string }) {
   if (type === 'fullscreen_exit') {
@@ -162,7 +163,6 @@ export default function ExamMonitorPage() {
     }
     const pollIntervalMs = session?.status === 'Waiting for Students' ? 3000 : 8000;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
       void fetchLive();
     }, pollIntervalMs);
     return () => {
@@ -193,6 +193,7 @@ export default function ExamMonitorPage() {
   const baseRoster = liveStudents;
 
   const counts = useMemo(() => {
+    const waiting = baseRoster.filter((s) => s.status === 'Waiting').length;
     const flagged = baseRoster.filter(
       (s) => s.status === 'Requires Attention' || s.violationsCount > 0
     ).length;
@@ -201,11 +202,14 @@ export default function ExamMonitorPage() {
     ).length;
     const submitted = baseRoster.filter((s) => s.status === 'Submitted').length;
     const disconnected = baseRoster.filter((s) => s.status === 'Disconnected').length;
-    return { total: baseRoster.length, flagged, attempting, submitted, disconnected };
+    return { total: baseRoster.length, waiting, flagged, attempting, submitted, disconnected };
   }, [baseRoster]);
 
   const filteredRoster = useMemo(() => {
     return baseRoster.filter((s) => {
+      if (filterTab === 'waiting' && s.status !== 'Waiting') {
+        return false;
+      }
       if (
         filterTab === 'flagged' &&
         s.status !== 'Requires Attention' &&
@@ -429,18 +433,35 @@ export default function ExamMonitorPage() {
       {statusBanner && (
         <div
           role="status"
-          className="px-4 py-3 rounded border border-success/25 bg-success-container text-on-success-container text-sm font-medium flex items-center gap-2"
+          className="px-4 py-3 rounded border border-success/25 bg-success-container text-on-success-container text-sm font-medium flex flex-wrap items-center justify-between gap-3"
         >
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{statusBanner}</span>
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{statusBanner}</span>
+          </span>
+          {session?.status === 'Closed' && (
+            <Link
+              href={`/teacher/results?examId=${encodeURIComponent(targetExamId)}`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-primary text-on-primary font-label text-xs font-semibold hover:opacity-95 whitespace-nowrap"
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>View Results &amp; Reports</span>
+            </Link>
+          )}
         </div>
       )}
 
-      <section className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
           <p className="font-label text-xs text-on-surface-variant">Joined</p>
           <p className="font-headline text-2xl font-bold text-on-surface tabular-nums mt-1">
-            {session ? session.joinedCount : counts.total}
+            {counts.total}
+          </p>
+        </div>
+        <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
+          <p className="font-label text-xs text-on-surface-variant">Waiting</p>
+          <p className="font-headline text-2xl font-bold text-warning tabular-nums mt-1">
+            {counts.waiting}
           </p>
         </div>
         <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
@@ -462,7 +483,7 @@ export default function ExamMonitorPage() {
         <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
           <p className="font-label text-xs text-on-surface-variant">Submitted</p>
           <p className="font-headline text-2xl font-bold text-success tabular-nums mt-1">
-            {session ? session.submittedCount : counts.submitted}
+            {counts.submitted}
           </p>
         </div>
         <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
@@ -484,6 +505,7 @@ export default function ExamMonitorPage() {
               {(
                 [
                   { id: 'all', label: `All (${counts.total})` },
+                  { id: 'waiting', label: `Waiting (${counts.waiting})` },
                   { id: 'flagged', label: `Flagged (${counts.flagged})` },
                   { id: 'in_progress', label: `In Progress (${counts.attempting})` },
                   { id: 'submitted', label: `Submitted (${counts.submitted})` },

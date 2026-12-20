@@ -16,6 +16,7 @@ import {
   Play,
   Square,
   PauseCircle,
+  BarChart3,
 } from 'lucide-react';
 import { usePariksharthi } from '@/lib/pariksharthi-store';
 import { useFirebase } from '@/components/firebase-provider';
@@ -54,6 +55,9 @@ export default function ClassroomQRDisplayPage() {
   const [secondsLeft, setSecondsLeft] = useState<number>(10);
   const [clockNow, setClockNow] = useState<number>(() => Date.now());
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [confirmCloseSession, setConfirmCloseSession] = useState(false);
+  const [closingSession, setClosingSession] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const localExpiresAtRef = useRef<number>(0);
@@ -62,6 +66,7 @@ export default function ClassroomQRDisplayPage() {
   const fetchInFlightRef = useRef<boolean>(false);
   const prefetchInFlightRef = useRef<boolean>(false);
   const recoveryInFlightRef = useRef<Promise<PublicClassroomSession | null> | null>(null);
+  const currentSessionStatusRef = useRef<ClassroomSessionStatus | undefined>(undefined);
   const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
   const workerRef = useRef<Worker | null>(null);
   const workerPendingRef = useRef<
@@ -75,6 +80,7 @@ export default function ClassroomQRDisplayPage() {
       setClockOffsetMs(computeClockOffsetMs(nextSession.serverNow, now));
     }
     setClockNow(now);
+    currentSessionStatusRef.current = nextSession.status;
     setSession(nextSession);
   }, []);
 
@@ -186,7 +192,11 @@ export default function ClassroomQRDisplayPage() {
               preferredSessionId: currentSessionId || exam.activeSessionId,
               teacherName: authUser?.name || teacherProfile.fullName,
               teacherEmail: authUser?.email,
-              status: desiredStatus ?? (currentSessionStatus === 'Live' ? 'Live' : 'Waiting for Students'),
+              status:
+                desiredStatus ??
+                (currentSessionStatusRef.current === 'Live' || currentSessionStatus === 'Live'
+                  ? 'Live'
+                  : 'Waiting for Students'),
             }),
           }
         );
@@ -494,7 +504,6 @@ export default function ClassroomQRDisplayPage() {
     if (!session?.id || session.status === 'Closed') return;
     const sessionId = session.id;
     const pollOnce = async () => {
-      if (document.visibilityState === 'hidden') return;
       const result = await safeFetchJson<{ session?: PublicClassroomSession; error?: string }>(
         `/api/sessions/${sessionId}`,
         {
@@ -507,10 +516,18 @@ export default function ClassroomQRDisplayPage() {
         setErrorMsg(null);
         applySessionSync(latest);
         if (latest.status === 'Closed' && exam) {
+          setQrDataUrl('');
+          prefetchedRef.current = null;
+          setConfirmCloseSession(false);
           updateExamination(exam.id, {
             status: 'Completed',
             resultsPublished: latest.resultsPublished,
           });
+          setStatusBanner(
+            latest.resultsPublished
+              ? 'Examination ended. Active attempts were submitted and results were auto-released to Results & Reports.'
+              : 'Examination ended. All attempts were submitted and are now available in Results & Reports.'
+          );
           window.dispatchEvent(new Event('pariksharthi:sessions-changed'));
         }
       } else if (
@@ -555,51 +572,74 @@ export default function ClassroomQRDisplayPage() {
   ]);
 
   const handleStatusChange = async (nextStatus: ClassroomSessionStatus) => {
-    if (!session) return;
-    const sendPatch = (targetId: string) =>
-      safeFetchJson<{ session?: PublicClassroomSession; error?: string }>(
-        `/api/sessions/${targetId}`,
-        {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-          },
-          body: JSON.stringify(
-            nextStatus === 'Closed'
-              ? { status: 'Closed', stopEarly: true }
-              : { status: nextStatus }
-          ),
-        }
-      );
-
-    let result = await sendPatch(session.id);
-    if (
-      !result.ok &&
-      (result.status === 404 || /session not found/i.test(result.error || ''))
-    ) {
-      const recovered = await recoverClassroomSession(nextStatus);
-      if (recovered) {
-        result = await sendPatch(recovered.id);
-      }
+    if (!session || closingSession) return;
+    if (nextStatus === 'Closed') {
+      setClosingSession(true);
     }
+    try {
+      const sendPatch = (targetId: string) =>
+        safeFetchJson<{ session?: PublicClassroomSession; error?: string }>(
+          `/api/sessions/${targetId}`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+            },
+            body: JSON.stringify(
+              nextStatus === 'Closed'
+                ? { status: 'Closed', stopEarly: true }
+                : { status: nextStatus }
+            ),
+          }
+        );
 
-    if (result.ok && result.data?.session) {
-      const updated = result.data.session;
-      setErrorMsg(null);
-      applySessionSync(updated);
-      if (exam) {
-        updateExamination(exam.id, {
-          status: updated.status === 'Closed' ? 'Completed' : 'Live',
-          resultsPublished: updated.resultsPublished,
-        });
+      let result = await sendPatch(session.id);
+      if (
+        !result.ok &&
+        (result.status === 404 || /session not found/i.test(result.error || ''))
+      ) {
+        const recovered = await recoverClassroomSession(nextStatus);
+        if (recovered) {
+          result = await sendPatch(recovered.id);
+        }
       }
-      window.dispatchEvent(new Event('pariksharthi:sessions-changed'));
-      if (nextStatus !== 'Closed') {
-        await refreshQrNow(updated.id);
+
+      if (result.ok && result.data?.session) {
+        const updated = result.data.session;
+        setErrorMsg(null);
+        applySessionSync(updated);
+        if (exam) {
+          updateExamination(exam.id, {
+            status: updated.status === 'Closed' ? 'Completed' : 'Live',
+            resultsPublished: updated.resultsPublished,
+          });
+        }
+        if (nextStatus === 'Closed') {
+          setQrDataUrl('');
+          prefetchedRef.current = null;
+          setConfirmCloseSession(false);
+          setStatusBanner(
+            updated.resultsPublished
+              ? 'Session closed and exam ended for all students. Results were auto-released in Results & Reports.'
+              : 'Session closed and exam ended for all students. Graded submissions are now ready in Results & Reports.'
+          );
+        } else if (nextStatus === 'Live') {
+          setStatusBanner('Examination started live. Synchronized countdown is active for all students.');
+        } else {
+          setStatusBanner(null);
+        }
+        window.dispatchEvent(new Event('pariksharthi:sessions-changed'));
+        if (nextStatus !== 'Closed') {
+          await refreshQrNow(updated.id);
+        }
+      } else if (result.error) {
+        setErrorMsg(result.error);
       }
-    } else if (result.error) {
-      setErrorMsg(result.error);
+    } finally {
+      if (nextStatus === 'Closed') {
+        setClosingSession(false);
+      }
     }
   };
 
@@ -630,11 +670,7 @@ export default function ClassroomQRDisplayPage() {
     );
   }
 
-  const inLobbyCount = session
-    ? session.status === 'Waiting for Students'
-      ? Math.max(session.waitingCount ?? 0, (session.joinedCount ?? 0) - (session.submittedCount ?? 0))
-      : session.waitingCount ?? 0
-    : 0;
+  const inLobbyCount = session ? session.waitingCount ?? 0 : 0;
 
   return (
     <main className="flex-1 p-6 lg:p-8 max-w-6xl w-full mx-auto flex flex-col gap-6">
@@ -699,14 +735,37 @@ export default function ClassroomQRDisplayPage() {
             </button>
           )}
           {session?.status !== 'Closed' && (
-            <button
-              type="button"
-              onClick={() => handleStatusChange('Closed')}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded bg-error-container text-on-error-container font-label text-xs font-medium hover:opacity-95"
-            >
-              <Square className="w-3.5 h-3.5" />
-              <span>Close Session</span>
-            </button>
+            !confirmCloseSession ? (
+              <button
+                type="button"
+                disabled={closingSession}
+                onClick={() => setConfirmCloseSession(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded bg-error-container text-on-error-container font-label text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+              >
+                <Square className="w-3.5 h-3.5" />
+                <span>Close Session</span>
+              </button>
+            ) : (
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded border border-error/40 bg-error-container text-on-error-container">
+                <span className="font-label text-xs font-medium">End exam for all students?</span>
+                <button
+                  type="button"
+                  disabled={closingSession}
+                  onClick={() => setConfirmCloseSession(false)}
+                  className="px-2.5 py-1 rounded bg-surface-container-lowest text-on-surface text-xs font-medium"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={closingSession}
+                  onClick={() => void handleStatusChange('Closed')}
+                  className="px-2.5 py-1 rounded bg-error text-on-error text-xs font-semibold disabled:opacity-50"
+                >
+                  {closingSession ? 'Ending...' : 'Confirm End'}
+                </button>
+              </div>
+            )
           )}
         </div>
       </header>
@@ -755,6 +814,27 @@ export default function ClassroomQRDisplayPage() {
         </div>
       )}
 
+      {statusBanner && (
+        <div
+          role="status"
+          className="px-4 py-3 rounded border border-success/25 bg-success-container text-on-success-container text-sm font-medium flex flex-wrap items-center justify-between gap-3"
+        >
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{statusBanner}</span>
+          </span>
+          {session?.status === 'Closed' && (
+            <Link
+              href={`/teacher/results?examId=${encodeURIComponent(exam.id)}`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-primary text-on-primary font-label text-xs font-semibold hover:opacity-95 whitespace-nowrap"
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>View Results &amp; Reports</span>
+            </Link>
+          )}
+        </div>
+      )}
+
       {errorMsg && (
         <div
           role="alert"
@@ -778,15 +858,24 @@ export default function ClassroomQRDisplayPage() {
                 Classroom Session Closed
               </p>
               <p className="font-body text-sm text-on-surface-variant max-w-md">
-                QR entry has ended. Submitted attempts are evaluated automatically.
+                QR entry has ended and all active attempts have been submitted automatically. Review scores in Results &amp; Reports.
               </p>
-              <button
-                type="button"
-                onClick={() => handleStatusChange('Waiting for Students')}
-                className="mt-2 px-5 py-2.5 rounded bg-primary text-on-primary font-label text-sm font-medium"
-              >
-                Reopen in Waiting Mode
-              </button>
+              <div className="mt-2 flex flex-wrap items-center justify-center gap-2.5">
+                <Link
+                  href={`/teacher/results?examId=${encodeURIComponent(exam.id)}`}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded bg-primary text-on-primary font-label text-sm font-medium hover:opacity-95"
+                >
+                  <BarChart3 className="w-4 h-4" />
+                  <span>View Results &amp; Reports</span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => handleStatusChange('Waiting for Students')}
+                  className="px-4 py-2.5 rounded border border-outline-variant bg-surface text-on-surface font-label text-sm font-medium hover:bg-surface-container-low"
+                >
+                  Reopen in Waiting Mode
+                </button>
+              </div>
             </div>
           ) : (
             <>
@@ -853,22 +942,31 @@ export default function ClassroomQRDisplayPage() {
         </section>
 
         <div className="lg:col-span-5 flex flex-col gap-5">
-          <div className="grid grid-cols-2 gap-4">
-            <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-5 flex flex-col gap-1">
+          <div className="grid grid-cols-3 gap-3">
+            <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4 flex flex-col gap-1">
               <div className="flex items-center justify-between">
                 <span className="font-label text-xs text-on-surface-variant">Joined</span>
                 <Users className="w-4 h-4 text-primary" />
               </div>
-              <p className="font-headline text-3xl font-bold text-on-surface tabular-nums mt-1">
+              <p className="font-headline text-2xl font-bold text-on-surface tabular-nums mt-1">
                 {session?.joinedCount ?? 0}
               </p>
             </div>
-            <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-5 flex flex-col gap-1">
+            <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4 flex flex-col gap-1">
+              <div className="flex items-center justify-between">
+                <span className="font-label text-xs text-on-surface-variant">Waiting</span>
+                <Clock className="w-4 h-4 text-warning" />
+              </div>
+              <p className="font-headline text-2xl font-bold text-warning tabular-nums mt-1">
+                {inLobbyCount}
+              </p>
+            </div>
+            <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4 flex flex-col gap-1">
               <div className="flex items-center justify-between">
                 <span className="font-label text-xs text-on-surface-variant">Submitted</span>
                 <CheckCircle2 className="w-4 h-4 text-success" />
               </div>
-              <p className="font-headline text-3xl font-bold text-success tabular-nums mt-1">
+              <p className="font-headline text-2xl font-bold text-success tabular-nums mt-1">
                 {session?.submittedCount ?? 0}
               </p>
             </div>

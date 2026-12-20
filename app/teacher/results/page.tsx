@@ -12,6 +12,7 @@ import {
   Download,
   Filter,
   Lock,
+  RefreshCw,
   RotateCcw,
   X,
 } from 'lucide-react';
@@ -101,22 +102,56 @@ function ResultsAnalyticsContent() {
   } | null>(null);
   const [releasingFromGate, setReleasingFromGate] = useState<boolean>(false);
 
-  useEffect(() => {
-    let active = true;
-    const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
-    const loadSessions = async () => {
+  const [sessionsLoading, setSessionsLoading] = useState<boolean>(true);
+
+  const loadSessions = React.useCallback(
+    async (fresh = true) => {
+      const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
       const listRes = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>(
-        '/api/sessions',
+        fresh ? '/api/sessions?fresh=1' : '/api/sessions',
         { cache: 'no-store', credentials: 'include', headers }
       );
-      if (!active || !listRes.ok) return;
-      setSessions(listRes.data?.sessions ?? []);
+      if (listRes.ok) {
+        const list = listRes.data?.sessions ?? [];
+        setSessions(list);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('pariksharthi:sessions-synced', {
+              detail: {
+                activeCount: list.filter((s) => s.status !== 'Closed').length,
+                sessions: list,
+              },
+            })
+          );
+        }
+      }
+      setSessionsLoading(false);
+    },
+    [authToken]
+  );
+
+  useEffect(() => {
+    const initial = window.setTimeout(() => {
+      void loadSessions(true);
+    }, 0);
+    const onSessionsChanged = () => {
+      void loadSessions(true);
     };
-    void loadSessions();
+    const onWake = () => {
+      if (document.visibilityState !== 'hidden') {
+        void loadSessions(true);
+      }
+    };
+    window.addEventListener('pariksharthi:sessions-changed', onSessionsChanged);
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
     return () => {
-      active = false;
+      window.clearTimeout(initial);
+      window.removeEventListener('pariksharthi:sessions-changed', onSessionsChanged);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
     };
-  }, [authToken]);
+  }, [loadSessions]);
 
   // Combine conducted examinations (store + live server sessions) sorted newest-first
   const conductedExams = useMemo<ConductedExamEntry[]>(() => {
@@ -185,14 +220,21 @@ function ResultsAnalyticsContent() {
   const hasAnySelection = Boolean(courseFilter || semesterFilter || subjectFilter);
 
   const filteredConductedExams = useMemo(() => {
-    if (!filtersApplied) return [];
-    return conductedExams.filter((entry) => {
-      if (!matchesCourse(entry.courseClass, courseFilter)) return false;
-      if (!matchesSemester(entry.courseClass, semesterFilter)) return false;
-      if (subjectFilter && subjectFilter !== 'ALL' && entry.subject !== subjectFilter) {
-        return false;
-      }
-      return true;
+    const base = filtersApplied
+      ? conductedExams.filter((entry) => {
+          if (!matchesCourse(entry.courseClass, courseFilter)) return false;
+          if (!matchesSemester(entry.courseClass, semesterFilter)) return false;
+          if (subjectFilter && subjectFilter !== 'ALL' && entry.subject !== subjectFilter) {
+            return false;
+          }
+          return true;
+        })
+      : conductedExams;
+    return [...base].sort((a, b) => {
+      const aDone = a.status === 'Completed' ? 1 : 0;
+      const bDone = b.status === 'Completed' ? 1 : 0;
+      if (aDone !== bDone) return bDone - aDone;
+      return b.sortDateMs - a.sortDateMs;
     });
   }, [conductedExams, filtersApplied, courseFilter, semesterFilter, subjectFilter]);
 
@@ -716,13 +758,23 @@ function ResultsAnalyticsContent() {
   // Stage 1: Select Criteria First -> Display Conducted Exams Sorted Newest on Top
   return (
     <main className="flex-1 p-6 lg:p-8 max-w-7xl w-full mx-auto flex flex-col gap-6">
-      <header>
-        <h1 className="font-headline text-3xl font-bold text-on-surface">
-          Results &amp; Analytics
-        </h1>
-        <p className="font-body text-sm text-on-surface-variant mt-1">
-          Select course, semester, or subject to list conducted examinations sorted newest first.
-        </p>
+      <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="font-headline text-3xl font-bold text-on-surface">
+            Results &amp; Analytics
+          </h1>
+          <p className="font-body text-sm text-on-surface-variant mt-1">
+            Completed and ended examinations appear here immediately, sorted newest first. Use filters to narrow down.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadSessions(true)}
+          className="inline-flex items-center gap-2 px-3.5 py-2 rounded border border-outline-variant bg-surface-container-lowest font-label text-xs font-medium text-on-surface hover:border-primary self-start sm:self-auto"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>Refresh</span>
+        </button>
       </header>
 
       <form
@@ -813,29 +865,30 @@ function ResultsAnalyticsContent() {
         </div>
       </form>
 
-      {!filtersApplied ? (
-        <section className="bg-surface-container-lowest border border-outline-variant rounded-md p-10 text-center flex flex-col items-center gap-2">
-          <Filter className="w-7 h-7 text-on-surface-variant" />
-          <h2 className="font-title text-base font-semibold text-on-surface">
-            Choose fields to view conducted examinations
-          </h2>
-          <p className="font-body text-xs text-on-surface-variant max-w-md">
-            Pick a Course, Semester, or Subject above to list matching examinations ordered by date
-            with the most recent exams on top.
-          </p>
+      {sessionsLoading && filteredConductedExams.length === 0 ? (
+        <section className="bg-surface-container-lowest border border-outline-variant rounded-md p-10 text-center text-sm text-on-surface-variant">
+          Loading completed examinations...
         </section>
       ) : filteredConductedExams.length === 0 ? (
         <section className="bg-surface-container-lowest border border-outline-variant rounded-md p-10 text-center flex flex-col items-center gap-3">
           <p className="font-title text-base font-semibold text-on-surface">
-            No conducted examinations match the selected criteria
+            {filtersApplied
+              ? 'No conducted examinations match the selected criteria'
+              : 'No completed or conducted examinations yet'}
           </p>
-          <button
-            type="button"
-            onClick={handleResetFilters}
-            className="px-4 py-2 rounded border border-outline-variant text-xs font-medium text-on-surface hover:bg-surface-container-low"
-          >
-            Reset Filters
-          </button>
+          {filtersApplied ? (
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="px-4 py-2 rounded border border-outline-variant text-xs font-medium text-on-surface hover:bg-surface-container-low"
+            >
+              Reset Filters
+            </button>
+          ) : (
+            <p className="font-body text-xs text-on-surface-variant max-w-md">
+              Once an examination session is stopped, closed, or reaches its end time, it automatically moves here for grading and publishing.
+            </p>
+          )}
         </section>
       ) : (
         <section className="bg-surface-container-lowest border border-outline-variant rounded-md overflow-hidden">
@@ -845,7 +898,7 @@ function ResultsAnalyticsContent() {
             </h2>
             <span className="inline-flex items-center gap-1 font-label text-xs text-on-surface-variant">
               <Calendar className="w-3.5 h-3.5" />
-              <span>Sorted by date (newest first)</span>
+              <span>Completed exams first · newest on top</span>
             </span>
           </div>
 
@@ -874,11 +927,15 @@ function ResultsAnalyticsContent() {
                     {entry.title}
                   </p>
                   <p className="font-body text-xs text-on-surface-variant">
-                    {entry.subject} · {entry.totalMarks} Marks · {entry.submittedCount} submissions
+                    {entry.subject} · {entry.totalMarks} Marks · {entry.submittedCount} submission{entry.submittedCount === 1 ? '' : 's'}
                   </p>
                 </div>
 
-                <div className="flex items-center gap-3 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <StatusBadge
+                    tone={entry.status === 'Completed' ? 'primary' : 'secondary'}
+                    label={entry.status}
+                  />
                   <StatusBadge
                     tone={entry.resultsPublished ? 'success' : 'neutral'}
                     label={entry.resultsPublished ? 'Released' : 'Pending Release'}

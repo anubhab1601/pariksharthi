@@ -230,7 +230,7 @@ export default function StrictStudentExamPage() {
           router.replace(`/student/submission/${incoming.id}`);
           return;
         }
-        if (incoming.status === 'waiting') {
+        if (incoming.status === 'waiting' && incoming.sessionStatus === 'Waiting for Students') {
           setExamStarted(false);
           syncFromServerAttempt(incoming);
           return;

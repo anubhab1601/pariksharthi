@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   AlertTriangle,
   ArrowLeft,
+  BarChart3,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -33,7 +34,7 @@ import { formatSecondsCompact } from '@/lib/timing';
 import { computeClockOffsetMs, computeSynchronizedSecondsLeft } from '@/lib/countdown-sync';
 import { resolveCandidateDisplay } from '@/lib/candidate-label';
 
-type FilterTab = 'all' | 'flagged' | 'in_progress' | 'submitted' | 'disconnected';
+type FilterTab = 'all' | 'waiting' | 'flagged' | 'in_progress' | 'submitted' | 'disconnected';
 
 function ViolationBadge({ type, title }: { type?: AntiCheatViolationType; title: string }) {
   if (type === 'fullscreen_exit') {
@@ -94,6 +95,7 @@ export default function LiveMonitoringPage() {
   const [stoppingExam, setStoppingExam] = useState(false);
   const [startingTest, setStartingTest] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [lastEndedExamId, setLastEndedExamId] = useState<string | null>(null);
   const [clockNow, setClockNow] = useState<number>(() => Date.now());
   const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
   const listFetchAtRef = useRef<number>(0);
@@ -170,13 +172,23 @@ export default function LiveMonitoringPage() {
             setClockNow(Date.now());
           }
           if (detRes.data.session?.status === 'Closed') {
+            const closedSess = detRes.data.session;
             listFetchAtRef.current = 0;
+            setSessions((prev) => {
+              const updated = prev.map((s) => (s.id === closedSess.id ? closedSess : s));
+              broadcastSessionsSynced(updated);
+              return updated;
+            });
             setSelectedSessionId(null);
             setSessionStudents([]);
             setActivityLogs([]);
-            updateExamination(detRes.data.session.examId, {
+            setLastEndedExamId(closedSess.examId);
+            setStatusBanner(
+              `"${closedSess.examTitle}" has ended and moved to Results & Reports.`
+            );
+            updateExamination(closedSess.examId, {
               status: 'Completed',
-              resultsPublished: detRes.data.session.resultsPublished,
+              resultsPublished: closedSess.resultsPublished,
             });
             window.dispatchEvent(new Event('pariksharthi:sessions-changed'));
           } else {
@@ -232,7 +244,6 @@ export default function LiveMonitoringPage() {
     const pollIntervalMs =
       selectedSessionStatus === 'Waiting for Students' || hasAnyWaitingSession ? 3000 : 8000;
     const interval = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
       void fetchSessionsAndRoster();
     }, pollIntervalMs);
     return () => {
@@ -288,6 +299,7 @@ export default function LiveMonitoringPage() {
   }, [hasActiveSession, sessionStudents]);
 
   const counts = useMemo(() => {
+    const waiting = roster.filter((s) => s.status === 'Waiting').length;
     const flagged = roster.filter(
       (s) => s.status === 'Requires Attention' || s.violationsCount > 0
     ).length;
@@ -296,11 +308,14 @@ export default function LiveMonitoringPage() {
     ).length;
     const submitted = roster.filter((s) => s.status === 'Submitted').length;
     const disconnected = roster.filter((s) => s.status === 'Disconnected').length;
-    return { total: roster.length, flagged, inProgress, submitted, disconnected };
+    return { total: roster.length, waiting, flagged, inProgress, submitted, disconnected };
   }, [roster]);
 
   const filteredStudents = useMemo(() => {
     return roster.filter((s) => {
+      if (filterTab === 'waiting' && s.status !== 'Waiting') {
+        return false;
+      }
       if (
         filterTab === 'flagged' &&
         s.status !== 'Requires Attention' &&
@@ -402,8 +417,15 @@ export default function LiveMonitoringPage() {
 
     if (res.ok && res.data?.session) {
       const updated = res.data.session;
-      setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
-      updateExamination(activeSession.examId, {
+      const endedExamId = activeSession.examId;
+      const endedExamTitle = activeSession.examTitle;
+      listFetchAtRef.current = 0;
+      setSessions((prev) => {
+        const nextList = prev.map((s) => (s.id === updated.id ? updated : s));
+        broadcastSessionsSynced(nextList);
+        return nextList;
+      });
+      updateExamination(endedExamId, {
         status: 'Completed',
         resultsPublished: updated.resultsPublished,
       });
@@ -411,10 +433,11 @@ export default function LiveMonitoringPage() {
       setSelectedSessionId(null);
       setSessionStudents([]);
       setActivityLogs([]);
+      setLastEndedExamId(endedExamId);
       setStatusBanner(
         updated.resultsPublished
-          ? `"${activeSession.examTitle}" was stopped and removed from Live Monitoring. Results were auto-released.`
-          : `"${activeSession.examTitle}" was stopped and removed from Live Monitoring. All active attempts were submitted.`
+          ? `"${endedExamTitle}" was stopped and moved to Results & Reports (results auto-released).`
+          : `"${endedExamTitle}" was stopped and moved to Results & Reports. All active attempts were submitted.`
       );
     } else {
       setStatusBanner(res.error || 'Unable to stop the examination right now.');
@@ -447,10 +470,21 @@ export default function LiveMonitoringPage() {
         {statusBanner && (
           <div
             role="status"
-            className="px-4 py-3 rounded border border-success/25 bg-success-container text-on-success-container text-sm font-medium flex items-center gap-2"
+            className="px-4 py-3 rounded border border-success/25 bg-success-container text-on-success-container text-sm font-medium flex flex-wrap items-center justify-between gap-3"
           >
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{statusBanner}</span>
+            <span className="inline-flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{statusBanner}</span>
+            </span>
+            {lastEndedExamId && (
+              <Link
+                href={`/teacher/results?examId=${encodeURIComponent(lastEndedExamId)}`}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-primary text-on-primary font-label text-xs font-semibold hover:opacity-95 whitespace-nowrap"
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>View Results &amp; Reports</span>
+              </Link>
+            )}
           </div>
         )}
 
@@ -483,6 +517,8 @@ export default function LiveMonitoringPage() {
               const submitted = sess.submittedCount;
               const disconnected = sess.disconnectedCount;
 
+              const waiting = sess.waitingCount ?? 0;
+
               return (
                 <button
                   key={sess.id}
@@ -504,7 +540,13 @@ export default function LiveMonitoringPage() {
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-4 gap-2 pt-3 border-t border-outline-variant">
+                  <div className="grid grid-cols-5 gap-2 pt-3 border-t border-outline-variant">
+                    <div>
+                      <p className="font-label text-[11px] text-on-surface-variant">Waiting</p>
+                      <p className="font-headline text-lg font-bold text-warning tabular-nums">
+                        {waiting}
+                      </p>
+                    </div>
                     <div>
                       <p className="font-label text-[11px] text-on-surface-variant">In Progress</p>
                       <p className="font-headline text-lg font-bold text-primary tabular-nums">
@@ -528,7 +570,7 @@ export default function LiveMonitoringPage() {
                       </p>
                     </div>
                     <div>
-                      <p className="font-label text-[11px] text-on-surface-variant">Disconnected</p>
+                      <p className="font-label text-[11px] text-on-surface-variant">Offline</p>
                       <p
                         className={`font-headline text-lg font-bold tabular-nums ${
                           disconnected > 0 ? 'text-error' : 'text-on-surface-variant'
@@ -672,11 +714,17 @@ export default function LiveMonitoringPage() {
         </div>
       )}
 
-      <section aria-label="Live Session Counts" className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+      <section aria-label="Live Session Counts" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
           <p className="font-label text-xs text-on-surface-variant">Joined</p>
           <p className="font-headline text-2xl font-bold text-on-surface tabular-nums mt-1">
             {counts.total}
+          </p>
+        </div>
+        <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
+          <p className="font-label text-xs text-on-surface-variant">Waiting</p>
+          <p className="font-headline text-2xl font-bold text-warning tabular-nums mt-1">
+            {counts.waiting}
           </p>
         </div>
         <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
@@ -720,6 +768,7 @@ export default function LiveMonitoringPage() {
               {(
                 [
                   { id: 'all', label: `All (${counts.total})` },
+                  { id: 'waiting', label: `Waiting (${counts.waiting})` },
                   { id: 'flagged', label: `Flagged (${counts.flagged})` },
                   { id: 'in_progress', label: `In Progress (${counts.inProgress})` },
                   { id: 'submitted', label: `Submitted (${counts.submitted})` },
