@@ -106,11 +106,21 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
       const detail = (ev as CustomEvent<{ fresh?: boolean; deletedExamId?: string }>).detail;
       void syncActiveSessions({ fresh: true, deletedExamId: detail?.deletedExamId });
     };
+    const onSessionsSynced = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ activeCount?: number; sessions?: PublicClassroomSession[] }>).detail;
+      if (typeof detail?.activeCount === 'number') {
+        setServerActiveLiveCount(Math.max(0, detail.activeCount));
+      } else if (Array.isArray(detail?.sessions)) {
+        setServerActiveLiveCount(detail.sessions.filter((s) => s.status !== 'Closed').length);
+      }
+    };
     window.addEventListener('pariksharthi:sessions-changed', onSessionsChanged);
+    window.addEventListener('pariksharthi:sessions-synced', onSessionsSynced);
     if (isRealtimeRoute) {
       return () => {
         window.clearTimeout(initial);
         window.removeEventListener('pariksharthi:sessions-changed', onSessionsChanged);
+        window.removeEventListener('pariksharthi:sessions-synced', onSessionsSynced);
       };
     }
     const timer = window.setInterval(() => {
@@ -120,6 +130,7 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
     return () => {
       window.clearTimeout(initial);
       window.removeEventListener('pariksharthi:sessions-changed', onSessionsChanged);
+      window.removeEventListener('pariksharthi:sessions-synced', onSessionsSynced);
       window.clearInterval(timer);
     };
   }, [authReady, isTeacher, pathname, syncActiveSessions]);
@@ -224,18 +235,18 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
                 href={item.href}
                 onClick={() => setMobileOpen(false)}
                 aria-current={active ? 'page' : undefined}
-                className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded font-label text-sm font-medium transition-colors duration-100 whitespace-nowrap ${
+                className={`flex items-center justify-between gap-2 px-2.5 py-2.5 rounded font-label text-sm font-medium transition-colors duration-100 whitespace-nowrap ${
                   active
                     ? 'bg-primary-container text-on-primary-container'
                     : 'text-on-surface-variant hover:bg-surface-container-low hover:text-on-surface'
                 }`}
               >
-                <span className="flex items-center gap-3 min-w-0">
+                <span className="flex items-center gap-2.5 min-w-0">
                   <Icon className="w-[18px] h-[18px] shrink-0" />
-                  <span className="truncate">{item.label}</span>
+                  <span className="whitespace-nowrap">{item.label}</span>
                 </span>
                 {item.badge && (
-                  <span className="px-2 py-0.5 rounded bg-success-container text-on-success-container font-mono text-[11px] font-semibold tabular-nums">
+                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-success-container text-on-success-container font-mono text-[10px] font-semibold tabular-nums whitespace-nowrap">
                     {item.badge} live
                   </span>
                 )}
@@ -310,7 +321,7 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
         )}
 
         {/* Desktop Sidebar */}
-        <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-surface-container-lowest border-r border-outline-variant min-h-screen sticky top-0 h-screen p-4 overflow-y-auto">
+        <aside className="hidden lg:flex lg:flex-col w-[272px] shrink-0 bg-surface-container-lowest border-r border-outline-variant min-h-screen sticky top-0 h-screen p-4 overflow-y-auto">
           {renderSidebarContent()}
         </aside>
 

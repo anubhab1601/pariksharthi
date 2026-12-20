@@ -102,11 +102,17 @@ export async function kvSetString(
   return res === 'OK';
 }
 
-export async function kvMGetStrings(keys: string[]): Promise<Array<string | null>> {
+export async function kvMGetStringsOrNull(
+  keys: string[]
+): Promise<Array<string | null> | null> {
   if (keys.length === 0) return [];
   const res = await execCommand(['MGET', ...keys]);
-  if (!Array.isArray(res)) return keys.map(() => null);
+  if (!Array.isArray(res)) return null;
   return res.map((v) => (typeof v === 'string' ? v : null));
+}
+
+export async function kvMGetStrings(keys: string[]): Promise<Array<string | null>> {
+  return (await kvMGetStringsOrNull(keys)) ?? keys.map(() => null);
 }
 
 export async function kvDelKeys(...keys: string[]): Promise<void> {

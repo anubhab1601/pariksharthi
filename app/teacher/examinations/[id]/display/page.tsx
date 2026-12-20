@@ -148,31 +148,7 @@ export default function ClassroomQRDisplayPage() {
           setClockOffsetMs(computeClockOffsetMs(incoming.serverNow, now));
         }
         setClockNow(now);
-        setSession((prev) => {
-          if (!prev || prev.id !== incoming.id) return incoming;
-          // Preserve live roster counters fetched by GET /api/sessions/[id]; QR rotation only carries fresh metadata
-          return {
-            ...incoming,
-            joinedCount: Math.max(prev.joinedCount, incoming.joinedCount),
-            waitingCount:
-              incoming.joinedCount >= prev.joinedCount
-                ? incoming.waitingCount
-                : prev.waitingCount,
-            inProgressCount:
-              incoming.joinedCount >= prev.joinedCount
-                ? incoming.inProgressCount
-                : prev.inProgressCount,
-            flaggedCount:
-              incoming.joinedCount >= prev.joinedCount
-                ? incoming.flaggedCount
-                : prev.flaggedCount,
-            submittedCount: Math.max(prev.submittedCount, incoming.submittedCount),
-            disconnectedCount:
-              incoming.joinedCount >= prev.joinedCount
-                ? incoming.disconnectedCount
-                : prev.disconnectedCount,
-          };
-        });
+        setSession(incoming);
       } else if (typeof payload.serverNow === 'number') {
         setClockOffsetMs(computeClockOffsetMs(payload.serverNow, Date.now()));
       }

@@ -664,17 +664,27 @@ export function QuestionGeneratorStudio({
             </button>
           </div>
 
-          {drafts.length > 0 && (
-            <button
-              type="button"
-              disabled={selectedDrafts.length === 0}
-              onClick={handleConfirmAddToExam}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-primary text-on-primary text-xs font-semibold hover:opacity-95 disabled:opacity-50"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Save Selected ({selectedDrafts.length}) to Exam</span>
-            </button>
-          )}
+          {drafts.length > 0 &&
+            (onSyncSelectedToExam ? (
+              <button
+                type="button"
+                disabled={selectedDrafts.length === 0}
+                onClick={handleConfirmAddToExam}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-primary text-on-primary text-xs font-semibold hover:opacity-95 disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Save Selected ({selectedDrafts.length}) to Exam</span>
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-success">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {selectedDrafts.length > 0
+                    ? `${selectedDrafts.length} selected · auto-included in this exam`
+                    : 'Select at least 1 question to include'}
+                </span>
+              </span>
+            ))}
         </div>
       </section>
     </div>

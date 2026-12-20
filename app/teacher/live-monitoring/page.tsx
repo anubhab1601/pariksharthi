@@ -97,6 +97,7 @@ export default function LiveMonitoringPage() {
   const [clockNow, setClockNow] = useState<number>(() => Date.now());
   const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
   const listFetchAtRef = useRef<number>(0);
+  const didInitialFreshFetchRef = useRef<boolean>(false);
 
   const syncServerClockFromSessions = useCallback((list: PublicClassroomSession[]) => {
     const withServerTime = list.find((s) => typeof s.serverNow === 'number');
@@ -105,6 +106,16 @@ export default function LiveMonitoringPage() {
       setClockOffsetMs(computeClockOffsetMs(withServerTime.serverNow, now));
     }
     setClockNow(now);
+  }, []);
+
+  const broadcastSessionsSynced = useCallback((list: PublicClassroomSession[]) => {
+    if (typeof window === 'undefined') return;
+    const activeCount = list.filter((s) => s.status !== 'Closed').length;
+    window.dispatchEvent(
+      new CustomEvent('pariksharthi:sessions-synced', {
+        detail: { activeCount, sessions: list },
+      })
+    );
   }, []);
 
   const fetchSessionsAndRoster = useCallback(
@@ -128,6 +139,7 @@ export default function LiveMonitoringPage() {
           const nextSessions = listRes.data.sessions;
           syncServerClockFromSessions(nextSessions);
           setSessions(nextSessions);
+          broadcastSessionsSynced(nextSessions);
           if (selectedSessionId) {
             const selected = nextSessions.find((s) => s.id === selectedSessionId);
             if (!selected || selected.status === 'Closed') {
@@ -170,7 +182,11 @@ export default function LiveMonitoringPage() {
           } else {
             if (detRes.data.session) {
               const latestSess = detRes.data.session;
-              setSessions((prev) => prev.map((s) => (s.id === latestSess.id ? latestSess : s)));
+              setSessions((prev) => {
+                const updated = prev.map((s) => (s.id === latestSess.id ? latestSess : s));
+                broadcastSessionsSynced(updated);
+                return updated;
+              });
             }
             setSessionStudents(detRes.data.liveStudents ?? []);
             setActivityLogs(detRes.data.activityLogs ?? []);
@@ -179,7 +195,7 @@ export default function LiveMonitoringPage() {
         setLoading(false);
       }
     },
-    [selectedSessionId, authToken, updateExamination, syncServerClockFromSessions]
+    [selectedSessionId, authToken, updateExamination, syncServerClockFromSessions, broadcastSessionsSynced]
   );
 
   const selectedSessionStatus = useMemo(
@@ -190,16 +206,31 @@ export default function LiveMonitoringPage() {
     [selectedSessionId, sessions]
   );
 
+  const hasAnyWaitingSession = useMemo(
+    () => sessions.some((s) => s.status === 'Waiting for Students'),
+    [sessions]
+  );
+
   useEffect(() => {
     const initial = window.setTimeout(() => {
-      void fetchSessionsAndRoster();
+      const needsFresh = !didInitialFreshFetchRef.current;
+      didInitialFreshFetchRef.current = true;
+      void fetchSessionsAndRoster(needsFresh);
     }, 0);
     const onSessionsChanged = () => {
       listFetchAtRef.current = 0;
       void fetchSessionsAndRoster(true);
     };
+    const onWake = () => {
+      if (document.visibilityState !== 'hidden') {
+        void fetchSessionsAndRoster();
+      }
+    };
     window.addEventListener('pariksharthi:sessions-changed', onSessionsChanged);
-    const pollIntervalMs = selectedSessionStatus === 'Waiting for Students' ? 3000 : 8000;
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    const pollIntervalMs =
+      selectedSessionStatus === 'Waiting for Students' || hasAnyWaitingSession ? 3000 : 8000;
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void fetchSessionsAndRoster();
@@ -207,9 +238,11 @@ export default function LiveMonitoringPage() {
     return () => {
       window.clearTimeout(initial);
       window.removeEventListener('pariksharthi:sessions-changed', onSessionsChanged);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
       window.clearInterval(interval);
     };
-  }, [fetchSessionsAndRoster, selectedSessionStatus]);
+  }, [fetchSessionsAndRoster, selectedSessionStatus, hasAnyWaitingSession]);
 
   const ongoingSessions = useMemo(() => {
     return [...sessions]

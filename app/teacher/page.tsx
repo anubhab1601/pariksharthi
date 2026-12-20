@@ -43,6 +43,14 @@ export default function TeacherDashboardPage() {
       const list = listRes.data?.sessions ?? [];
       setSessions(list);
       setSessionsLoaded(true);
+      window.dispatchEvent(
+        new CustomEvent('pariksharthi:sessions-synced', {
+          detail: {
+            activeCount: list.filter((s) => s.status !== 'Closed').length,
+            sessions: list,
+          },
+        })
+      );
 
       const ongoingSessions = list.filter((s) => s.status !== 'Closed');
       if (ongoingSessions.length === 0) {

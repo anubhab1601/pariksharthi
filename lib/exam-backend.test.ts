@@ -1132,3 +1132,176 @@ test('leaving waiting lobby decrements Joined count across Lambdas, blocks leavi
     delete process.env.UPSTASH_REDIS_REST_TOKEN;
   }
 });
+
+test('deduplicates concurrent double-joins, prunes orphan attempt IDs, and collapses duplicate active sessions per exam', async () => {
+  const kvStore = new Map<string, string>();
+  const kvSets = new Map<string, Set<string>>();
+  const originalFetch = globalThis.fetch;
+
+  const execRedisCmd = (cmd: unknown[]) => {
+    const op = String(cmd[0] ?? '').toUpperCase();
+    if (op === 'GET') return kvStore.get(String(cmd[1])) ?? null;
+    if (op === 'SET') {
+      kvStore.set(String(cmd[1]), String(cmd[2]));
+      return 'OK';
+    }
+    if (op === 'EXPIRE') return 1;
+    if (op === 'MGET') return cmd.slice(1).map((k) => kvStore.get(String(k)) ?? null);
+    if (op === 'DEL') {
+      let n = 0;
+      for (const k of cmd.slice(1)) {
+        const key = String(k);
+        if (kvStore.delete(key) || kvSets.delete(key)) n++;
+      }
+      return n;
+    }
+    if (op === 'SADD') {
+      const key = String(cmd[1]);
+      let set = kvSets.get(key);
+      if (!set) {
+        set = new Set<string>();
+        kvSets.set(key, set);
+      }
+      let added = 0;
+      for (const m of cmd.slice(2)) {
+        const val = String(m);
+        if (!set.has(val)) {
+          set.add(val);
+          added++;
+        }
+      }
+      return added;
+    }
+    if (op === 'SREM') {
+      const set = kvSets.get(String(cmd[1]));
+      if (!set) return 0;
+      let removed = 0;
+      for (const m of cmd.slice(2)) {
+        if (set.delete(String(m))) removed++;
+      }
+      return removed;
+    }
+    if (op === 'SMEMBERS') {
+      const set = kvSets.get(String(cmd[1]));
+      return set ? Array.from(set) : [];
+    }
+    return null;
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url === 'https://mock-kv.upstash.io/pipeline') {
+      const cmds = JSON.parse(String(init?.body ?? '[]')) as unknown[][];
+      return new Response(JSON.stringify(cmds.map((c) => ({ result: execRedisCmd(c) }))), {
+        status: 200,
+      });
+    }
+    if (url === 'https://mock-kv.upstash.io') {
+      const cmd = JSON.parse(String(init?.body ?? '[]')) as unknown[];
+      return new Response(JSON.stringify({ result: execRedisCmd(cmd) }), { status: 200 });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  const storeFile = makeTempExamStoreName();
+  process.env.EXAM_STORE_FILENAME = storeFile;
+  process.env.UPSTASH_REDIS_REST_URL = 'https://mock-kv.upstash.io';
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token';
+  resetExamBackendForTests();
+
+  try {
+    const { exam, questions } = buildSampleExamAndQuestions();
+    const created = await createOrStartClassroomSessionAsync({
+      exam,
+      questions,
+      teacherName: 'Prof. Dedup',
+      teacherEmail: 'dedup@cgu-odisha.ac.in',
+      status: 'Waiting for Students',
+    });
+    const sessionId = created.session!.id;
+    const qr = await issueDynamicQRTokenAsync(sessionId);
+    const joined = await joinSessionWithQRTokenAsync({
+      rawToken: qr.token!,
+      studentId: 'stu-dup-1',
+      studentName: 'Aarav Sen',
+      rollNo: '2401099999',
+    });
+    assert.ok(joined.attempt?.id);
+
+    // 1. Inject a duplicate attempt record from a race condition + an orphan deleted attempt ID
+    const realAttKey = `prk:v1:exam:attempt:${joined.attempt.id}`;
+    const realAtt = JSON.parse(kvStore.get(realAttKey)!);
+    const raceAttId = `att-${sessionId}-racecopy`;
+    kvStore.set(
+      `prk:v1:exam:attempt:${raceAttId}`,
+      JSON.stringify({ ...realAtt, id: raceAttId, startedAt: realAtt.startedAt + 500 })
+    );
+    const orphanAttId = `att-${sessionId}-orphan`;
+    const attSet = kvSets.get(`prk:v1:exam:session-attempts:${sessionId}`)!;
+    attSet.add(raceAttId);
+    attSet.add(orphanAttId);
+
+    const rawSessKey = `prk:v1:exam:session:${sessionId}`;
+    const rawSess = JSON.parse(kvStore.get(rawSessKey)!);
+    rawSess.attemptIds = [joined.attempt.id, raceAttId, orphanAttId];
+    kvStore.set(rawSessKey, JSON.stringify(rawSess));
+
+    // Cold Lambda must report exactly 1 student (not 2 or 3!)
+    cleanupExamTestFiles(storeFile);
+    resetExamBackendForTests();
+    const details = await getClassroomSessionDetailsAsync(sessionId);
+    assert.equal(details?.session.joinedCount, 1);
+    assert.equal(details?.session.waitingCount, 1);
+    assert.equal(details?.liveStudents.length, 1);
+
+    // 2. Simulate leaving lobby on another Lambda -> warm Lambda meta-only sync must NOT resurrect deleted ID
+    const emptySess = { ...rawSess, attemptIds: [] };
+    kvStore.set(rawSessKey, JSON.stringify(emptySess));
+    kvStore.delete(realAttKey);
+    kvStore.delete(`prk:v1:exam:attempt:${raceAttId}`);
+    attSet.clear();
+
+    const listAfterClear = await listClassroomSessionsAsync({ includeAll: true, force: true });
+    assert.equal(listAfterClear.length, 1);
+    assert.equal(listAfterClear[0].joinedCount, 0);
+    assert.equal(listAfterClear[0].waitingCount, 0);
+
+    // 3. Inject a second duplicate active session for the SAME exam.id (empty) alongside one with 1 student
+    const qr2 = await issueDynamicQRTokenAsync(sessionId);
+    await joinSessionWithQRTokenAsync({
+      rawToken: qr2.token!,
+      studentId: 'stu-dup-1',
+      studentName: 'Aarav Sen',
+      rollNo: '2401099999',
+    });
+    const dupSessId = `${sessionId}-dup`;
+    const currSess = JSON.parse(kvStore.get(rawSessKey)!);
+    kvStore.set(
+      `prk:v1:exam:session:${dupSessId}`,
+      JSON.stringify({
+        ...currSess,
+        id: dupSessId,
+        createdAt: currSess.createdAt + 5000,
+        attemptIds: [],
+      })
+    );
+    kvSets.get('prk:v1:exam:sessions-index')!.add(dupSessId);
+
+    const dedupedList = await listClassroomSessionsAsync({
+      teacherEmail: 'dedup@cgu-odisha.ac.in',
+      force: true,
+    });
+    assert.equal(dedupedList.length, 1, 'duplicate active sessions for the same exam must collapse to 1');
+    assert.equal(dedupedList[0].id, sessionId, 'must prefer the session that has the waiting student');
+    assert.equal(dedupedList[0].joinedCount, 1);
+    assert.equal(dedupedList[0].waitingCount, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetExamBackendForTests();
+    cleanupExamTestFiles(storeFile);
+    delete process.env.EXAM_STORE_FILENAME;
+    delete process.env.UPSTASH_REDIS_REST_URL;
+    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+  }
+});
+
