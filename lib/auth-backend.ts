@@ -7,18 +7,14 @@ import {
   isNamePlaceholderOrRegNo,
 } from './candidate-label';
 import {
-  isSharedKvConfigured,
-  kvGetString,
-  kvHDel,
-  kvHGet,
-  kvHGetAll,
-  kvHSet,
-  kvPipeline,
-  kvSAdd,
-  kvSMembers,
-  kvSRem,
-  kvSetString,
-} from './shared-kv';
+  fsBatchWrite,
+  fsGetDoc,
+  fsListCollection,
+  fsSetDoc,
+  isFirestoreBackendConfigured,
+  sanitizeFirestoreDocId,
+  type FirestoreBatchWriteOp,
+} from './firestore-backend';
 
 export const CGU_EMAIL_DOMAIN = '@cgu-odisha.ac.in';
 export const UNIVERSITY_NAME = 'C. V. Raman Global University';
@@ -1673,134 +1669,177 @@ export function listAllManagedUsers(): PublicAuthUser[] {
 }
 
 // ============================================================================
-// Shared KV Account Synchronization Layer (Multi-Instance Vercel Persistence)
+// Unified Firebase Firestore Account Synchronization Layer
 // ============================================================================
 
-const KV_AUTH_USERS_HASH = 'prk:v1:auth:users';
-const KV_AUTH_ADMIN_KEY = 'prk:v1:auth:claimed-admin';
-const KV_AUTH_DELETED_SET = 'prk:v1:auth:deleted-emails';
+const FS_MANAGED_ACCOUNTS_COLLECTION = 'managedAccounts';
+const FS_PLATFORM_STATE_COLLECTION = 'platformState';
+const FS_CLAIMED_ADMIN_DOC_ID = 'claimed-admin';
+
+interface FirestoreManagedAccountDoc extends Partial<AuthUserRecord> {
+  deleted?: boolean;
+  deletedAt?: number;
+}
+
+function getManagedAccountDocId(emailInput: string): string {
+  return sanitizeFirestoreDocId(normalizeEmail(emailInput));
+}
+
+function isValidAuthUserRecord(raw: unknown): raw is AuthUserRecord {
+  if (!raw || typeof raw !== 'object') return false;
+  const rec = raw as Partial<AuthUserRecord>;
+  return Boolean(
+    rec.id &&
+      rec.email &&
+      rec.passwordHash &&
+      rec.passwordSalt &&
+      (rec.role === 'student' || rec.role === 'teacher' || rec.role === 'admin')
+  );
+}
+
+function stripDeletedFlags(doc: FirestoreManagedAccountDoc): AuthUserRecord | null {
+  if (!isValidAuthUserRecord(doc)) return null;
+  const clean: AuthUserRecord = {
+    id: doc.id,
+    name: doc.name,
+    email: doc.email,
+    role: doc.role,
+    university: doc.university,
+    registrationNumber: doc.registrationNumber,
+    department: doc.department,
+    status: doc.status === 'Deactivated' ? 'Deactivated' : 'Active',
+    passwordSalt: doc.passwordSalt,
+    passwordHash: doc.passwordHash,
+    createdAt: typeof doc.createdAt === 'number' ? doc.createdAt : Date.now(),
+    updatedAt: typeof doc.updatedAt === 'number' ? doc.updatedAt : Date.now(),
+  };
+  return clean;
+}
 
 export async function kvHydrateAuthUserByEmailAsync(emailInput: string): Promise<void> {
-  if (!isSharedKvConfigured()) return;
+  if (!isFirestoreBackendConfigured()) return;
   const email = normalizeEmail(emailInput);
   if (!email) return;
   const store = getAuthStore();
+  const docId = getManagedAccountDocId(email);
+  if (!docId) return;
 
-  const pipe = await kvPipeline([
-    ['HGET', KV_AUTH_USERS_HASH, email],
-    ['GET', KV_AUTH_ADMIN_KEY],
-    ['SISMEMBER', KV_AUTH_DELETED_SET, email],
+  const [userRes, adminRes] = await Promise.all([
+    fsGetDoc<FirestoreManagedAccountDoc>(FS_MANAGED_ACCOUNTS_COLLECTION, docId),
+    fsGetDoc<AuthUserRecord>(FS_PLATFORM_STATE_COLLECTION, FS_CLAIMED_ADMIN_DOC_ID),
   ]);
 
-  if (!pipe) return;
-  const rawUser = typeof pipe[0] === 'string' ? pipe[0] : null;
-  const rawAdmin = typeof pipe[1] === 'string' ? pipe[1] : null;
-  const isDeleted = pipe[2] === 1 || pipe[2] === true;
-
-  if (isDeleted) {
-    store.usersByEmail.delete(email);
-    store.deletedEmails.add(email);
-  } else if (rawUser) {
-    try {
-      const rec = JSON.parse(rawUser) as AuthUserRecord;
-      if (rec?.email && rec?.passwordHash) {
+  if (userRes.ok) {
+    if (userRes.exists && userRes.data?.deleted) {
+      store.usersByEmail.delete(email);
+      store.deletedEmails.add(email);
+    } else if (userRes.exists && userRes.data) {
+      const rec = stripDeletedFlags(userRes.data);
+      if (rec) {
         store.deletedEmails.delete(email);
         store.usersByEmail.set(normalizeEmail(rec.email), rec);
       }
-    } catch {
-      // ignore malformed record
     }
   }
 
-  if (rawAdmin) {
-    try {
-      const adminRec = JSON.parse(rawAdmin) as AuthUserRecord;
-      if (adminRec?.email) {
-        store.claimedAdmin = adminRec;
-      }
-    } catch {
-      // ignore malformed admin
-    }
+  if (adminRes.ok && adminRes.exists && isValidAuthUserRecord(adminRes.data)) {
+    store.claimedAdmin = adminRes.data;
   }
+
   persistAuthStore(store);
 }
 
 export async function kvHydrateAllAuthUsersAsync(): Promise<void> {
-  if (!isSharedKvConfigured()) return;
+  if (!isFirestoreBackendConfigured()) return;
   const store = getAuthStore();
-  const [allUsersMap, rawAdmin, deletedEmails] = await Promise.all([
-    kvHGetAll(KV_AUTH_USERS_HASH),
-    kvGetString(KV_AUTH_ADMIN_KEY),
-    kvSMembers(KV_AUTH_DELETED_SET),
+  const [usersListRes, adminRes] = await Promise.all([
+    fsListCollection<FirestoreManagedAccountDoc>(FS_MANAGED_ACCOUNTS_COLLECTION, {
+      pageSize: 300,
+    }),
+    fsGetDoc<AuthUserRecord>(FS_PLATFORM_STATE_COLLECTION, FS_CLAIMED_ADMIN_DOC_ID),
   ]);
 
-  const deletedSet = new Set(deletedEmails.map(normalizeEmail));
-  for (const d of deletedSet) {
-    store.deletedEmails.add(d);
-    store.usersByEmail.delete(d);
-  }
-
-  for (const [emailKey, raw] of Object.entries(allUsersMap)) {
-    const cleanEmail = normalizeEmail(emailKey);
-    if (deletedSet.has(cleanEmail)) continue;
-    try {
-      const rec = JSON.parse(raw) as AuthUserRecord;
-      if (rec?.email && rec?.passwordHash) {
-        store.usersByEmail.set(cleanEmail, rec);
+  if (usersListRes.ok) {
+    for (const entry of usersListRes.docs) {
+      const data = entry.data;
+      if (!data) continue;
+      const cleanEmail = normalizeEmail(
+        typeof data.email === 'string' && data.email.trim() ? data.email : entry.id
+      );
+      if (!cleanEmail) continue;
+      if (data.deleted) {
+        store.deletedEmails.add(cleanEmail);
+        store.usersByEmail.delete(cleanEmail);
+        continue;
       }
-    } catch {
-      // ignore malformed user
+      const rec = stripDeletedFlags(data);
+      if (rec) {
+        store.deletedEmails.delete(normalizeEmail(rec.email));
+        store.usersByEmail.set(normalizeEmail(rec.email), rec);
+      }
     }
   }
 
-  if (rawAdmin) {
-    try {
-      const adminRec = JSON.parse(rawAdmin) as AuthUserRecord;
-      if (adminRec?.email) {
-        store.claimedAdmin = adminRec;
-      }
-    } catch {
-      // ignore malformed admin
-    }
+  if (adminRes.ok && adminRes.exists && isValidAuthUserRecord(adminRes.data)) {
+    store.claimedAdmin = adminRes.data;
   }
+
   persistAuthStore(store);
 }
 
 export async function kvSyncUserRecordByEmailAsync(emailInput: string): Promise<void> {
-  if (!isSharedKvConfigured()) return;
+  if (!isFirestoreBackendConfigured()) return;
   const store = getAuthStore();
   const email = normalizeEmail(emailInput);
   const rec = store.usersByEmail.get(email);
-  if (rec) {
-    await kvHSet(KV_AUTH_USERS_HASH, email, JSON.stringify(rec));
-    await kvSRem(KV_AUTH_DELETED_SET, email);
+  const docId = getManagedAccountDocId(email);
+  if (rec && docId) {
+    await fsSetDoc(FS_MANAGED_ACCOUNTS_COLLECTION, docId, {
+      ...rec,
+      deleted: false,
+    });
   }
 }
 
 export async function kvSyncUserRecordByIdAsync(userId: string): Promise<void> {
-  if (!isSharedKvConfigured()) return;
+  if (!isFirestoreBackendConfigured()) return;
   const store = getAuthStore();
   for (const [email, rec] of store.usersByEmail.entries()) {
     if (rec.id === userId) {
-      await kvHSet(KV_AUTH_USERS_HASH, email, JSON.stringify(rec));
-      await kvSRem(KV_AUTH_DELETED_SET, email);
+      const docId = getManagedAccountDocId(email);
+      if (docId) {
+        await fsSetDoc(FS_MANAGED_ACCOUNTS_COLLECTION, docId, {
+          ...rec,
+          deleted: false,
+        });
+      }
       return;
     }
   }
 }
 
 export async function kvMarkDeletedUserByEmailAsync(emailInput: string): Promise<void> {
-  if (!isSharedKvConfigured()) return;
+  if (!isFirestoreBackendConfigured()) return;
   const email = normalizeEmail(emailInput);
-  await kvHDel(KV_AUTH_USERS_HASH, email);
-  await kvSAdd(KV_AUTH_DELETED_SET, email);
+  const docId = getManagedAccountDocId(email);
+  if (!docId) return;
+  // Keep a lightweight tombstone inside managedAccounts so deleted users cannot resurrect on another instance.
+  await fsSetDoc(FS_MANAGED_ACCOUNTS_COLLECTION, docId, {
+    email,
+    deleted: true,
+    deletedAt: Date.now(),
+  });
 }
 
 export async function kvSyncClaimedAdminAsync(): Promise<void> {
-  if (!isSharedKvConfigured()) return;
+  if (!isFirestoreBackendConfigured()) return;
   const store = getAuthStore();
   if (store.claimedAdmin) {
-    await kvSetString(KV_AUTH_ADMIN_KEY, JSON.stringify(store.claimedAdmin));
+    await fsSetDoc(
+      FS_PLATFORM_STATE_COLLECTION,
+      FS_CLAIMED_ADMIN_DOC_ID,
+      store.claimedAdmin as unknown as Record<string, unknown>
+    );
   }
 }
 
@@ -1889,11 +1928,28 @@ export async function syncCachedFacultyRolesByAdminAsync(
 ): Promise<PublicAuthUser[]> {
   await kvHydrateAllAuthUsersAsync();
   const users = syncCachedFacultyRolesByAdmin(entries);
-  if (isSharedKvConfigured()) {
+  if (isFirestoreBackendConfigured()) {
+    const store = getAuthStore();
+    const ops: FirestoreBatchWriteOp[] = [];
     for (const entry of entries) {
-      if (entry.email) {
-        await kvSyncUserRecordByEmailAsync(entry.email);
+      if (!entry.email) continue;
+      const email = normalizeEmail(entry.email);
+      const rec = store.usersByEmail.get(email);
+      const docId = getManagedAccountDocId(email);
+      if (rec && docId) {
+        ops.push({
+          type: 'set',
+          collection: FS_MANAGED_ACCOUNTS_COLLECTION,
+          docId,
+          data: {
+            ...rec,
+            deleted: false,
+          },
+        });
       }
+    }
+    if (ops.length > 0) {
+      await fsBatchWrite(ops);
     }
   }
   return users;
@@ -1950,15 +2006,14 @@ export async function claimInitialAdminPersistentAsync(
 }
 
 export async function getAdminSetupStatusAsync() {
-  if (isSharedKvConfigured()) {
-    const rawAdmin = await kvGetString(KV_AUTH_ADMIN_KEY);
-    if (rawAdmin) {
+  if (isFirestoreBackendConfigured()) {
+    const adminRes = await fsGetDoc<AuthUserRecord>(
+      FS_PLATFORM_STATE_COLLECTION,
+      FS_CLAIMED_ADMIN_DOC_ID
+    );
+    if (adminRes.ok && adminRes.exists && isValidAuthUserRecord(adminRes.data)) {
       const store = getAuthStore();
-      try {
-        store.claimedAdmin = JSON.parse(rawAdmin) as AuthUserRecord;
-      } catch {
-        // ignore
-      }
+      store.claimedAdmin = adminRes.data;
     }
   }
   return getAdminSetupStatus();

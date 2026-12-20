@@ -81,6 +81,7 @@ function ResultsAnalyticsContent() {
     results: seedResults,
     togglePublishResults,
     setAutoReleaseResults,
+    deleteExamination,
   } = usePariksharthi();
   const { authToken } = useFirebase();
 
@@ -103,16 +104,31 @@ function ResultsAnalyticsContent() {
   const [releasingFromGate, setReleasingFromGate] = useState<boolean>(false);
 
   const [sessionsLoading, setSessionsLoading] = useState<boolean>(true);
+  const [deletedExamIds, setDeletedExamIds] = useState<Set<string>>(() => new Set());
 
   const loadSessions = React.useCallback(
     async (fresh = true) => {
       const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
-      const listRes = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>(
-        fresh ? '/api/sessions?fresh=1' : '/api/sessions',
-        { cache: 'no-store', credentials: 'include', headers }
-      );
+      const listRes = await safeFetchJson<{
+        sessions?: PublicClassroomSession[];
+        deletedExamIds?: string[];
+      }>(fresh ? '/api/sessions?fresh=1' : '/api/sessions', {
+        cache: 'no-store',
+        credentials: 'include',
+        headers,
+      });
       if (listRes.ok) {
-        const list = listRes.data?.sessions ?? [];
+        const deletedList = listRes.data?.deletedExamIds ?? [];
+        const deletedSet = new Set(deletedList);
+        setDeletedExamIds((prev) => {
+          const merged = new Set(prev);
+          for (const id of deletedList) merged.add(id);
+          return merged;
+        });
+        for (const id of deletedList) {
+          deleteExamination(id);
+        }
+        const list = (listRes.data?.sessions ?? []).filter((s) => !deletedSet.has(s.examId));
         setSessions(list);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(
@@ -127,14 +143,25 @@ function ResultsAnalyticsContent() {
       }
       setSessionsLoading(false);
     },
-    [authToken]
+    [authToken, deleteExamination]
   );
 
   useEffect(() => {
     const initial = window.setTimeout(() => {
       void loadSessions(true);
     }, 0);
-    const onSessionsChanged = () => {
+    const onSessionsChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ deletedExamId?: string }>).detail;
+      if (detail?.deletedExamId) {
+        const removedId = detail.deletedExamId;
+        setDeletedExamIds((prev) => {
+          const next = new Set(prev);
+          next.add(removedId);
+          return next;
+        });
+        setSessions((prev) => prev.filter((s) => s.examId !== removedId));
+        setSelectedExamId((prev) => (prev === removedId ? null : prev));
+      }
       void loadSessions(true);
     };
     const onWake = () => {
@@ -153,33 +180,44 @@ function ResultsAnalyticsContent() {
     };
   }, [loadSessions]);
 
-  // Combine conducted examinations (store + live server sessions) sorted newest-first
+  // Combine completed examinations (non-deleted closed server sessions + confirmed completed store exams) sorted newest-first
   const conductedExams = useMemo<ConductedExamEntry[]>(() => {
     const byExamId = new Map<string, ConductedExamEntry>();
+    const activeExamIds = new Set(
+      sessions.filter((s) => s.status !== 'Closed').map((s) => s.examId)
+    );
 
-    for (const ex of examinations) {
-      if (ex.status === 'Draft') continue;
-      const seedCount = seedResults.filter((r) => r.examId === ex.id).length;
-      byExamId.set(ex.id, {
-        examId: ex.id,
-        slug: ex.slug,
-        title: ex.title,
-        subject: ex.subject,
-        subjectCode: ex.subjectCode,
-        courseClass: ex.courseClass,
-        dateLabel: ex.dateLabel,
-        sortDateMs: parseFlexibleDateMs(ex.isoDate, parseFlexibleDateMs(ex.dateLabel, 0)),
-        totalMarks: ex.totalMarks,
-        status: ex.status,
-        resultsPublished: ex.resultsPublished,
-        autoReleaseResultsOnEnd: ex.autoReleaseResultsOnEnd ?? false,
-        submittedCount: seedCount,
-        session: null,
-        exam: ex,
-      });
+    // Wait until the server check finishes so deleted exams cannot flash in and disappear
+    if (!sessionsLoading) {
+      for (const ex of examinations) {
+        if (deletedExamIds.has(ex.id)) continue;
+        if (ex.status !== 'Completed') continue;
+        if (activeExamIds.has(ex.id)) continue;
+        const seedCount = seedResults.filter((r) => r.examId === ex.id).length;
+        byExamId.set(ex.id, {
+          examId: ex.id,
+          slug: ex.slug,
+          title: ex.title,
+          subject: ex.subject,
+          subjectCode: ex.subjectCode,
+          courseClass: ex.courseClass,
+          dateLabel: ex.dateLabel,
+          sortDateMs: parseFlexibleDateMs(ex.isoDate, parseFlexibleDateMs(ex.dateLabel, 0)),
+          totalMarks: ex.totalMarks,
+          status: 'Completed',
+          resultsPublished: ex.resultsPublished,
+          autoReleaseResultsOnEnd: ex.autoReleaseResultsOnEnd ?? false,
+          submittedCount: seedCount,
+          session: null,
+          exam: ex,
+        });
+      }
     }
 
     for (const sess of sessions) {
+      if (deletedExamIds.has(sess.examId)) continue;
+      // Only show ended / closed exams in Results & Analytics (Waiting/Live stay in Live Monitoring)
+      if (sess.status !== 'Closed') continue;
       const existing = byExamId.get(sess.examId);
       const sessDateLabel = new Date(sess.createdAt).toLocaleDateString('en-GB', {
         day: 'numeric',
@@ -199,7 +237,7 @@ function ResultsAnalyticsContent() {
         dateLabel: existing?.dateLabel ?? sessDateLabel,
         sortDateMs,
         totalMarks: sess.totalMarks,
-        status: sess.status === 'Closed' ? 'Completed' : sess.status,
+        status: 'Completed',
         resultsPublished: sess.resultsPublished,
         autoReleaseResultsOnEnd: sess.autoReleaseResultsOnEnd,
         submittedCount:
@@ -210,7 +248,7 @@ function ResultsAnalyticsContent() {
     }
 
     return Array.from(byExamId.values()).sort((a, b) => b.sortDateMs - a.sortDateMs);
-  }, [examinations, sessions, seedResults]);
+  }, [examinations, sessions, seedResults, deletedExamIds, sessionsLoading]);
 
   const availableSubjects = useMemo(
     () => Array.from(new Set(conductedExams.map((e) => e.subject))).sort(),

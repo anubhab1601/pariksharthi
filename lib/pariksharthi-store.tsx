@@ -409,6 +409,7 @@ export function PariksharthiProvider({ children }: { children: React.ReactNode }
     (updater: (prev: PariksharthiState) => PariksharthiState) => {
       const prev = readSnapshotForScope(storageKey, authUser);
       const next = updater(prev);
+      if (next === prev) return;
       const userKey = authUser
         ? `${authUser.role}:${authUser.email}:${authUser.name}:${authUser.registrationNumber ?? ''}:${authUser.department ?? ''}`
         : 'guest';
@@ -477,12 +478,28 @@ export function PariksharthiProvider({ children }: { children: React.ReactNode }
     }));
   };
 
-  const updateExamination = (id: string, patch: Partial<Examination>) => {
-    updateStore((prev) => ({
-      ...prev,
-      examinations: prev.examinations.map((e) => (e.id === id ? { ...e, ...patch } : e)),
-    }));
-  };
+  const updateExamination = useCallback(
+    (id: string, patch: Partial<Examination>) => {
+      updateStore((prev) => {
+        const idx = prev.examinations.findIndex((e) => e.id === id);
+        if (idx === -1) return prev;
+        const curr = prev.examinations[idx];
+        const nextExam = { ...curr, ...patch };
+        let changed = false;
+        for (const k of Object.keys(patch) as Array<keyof Examination>) {
+          if (curr[k] !== nextExam[k]) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return prev;
+        const examinations = prev.examinations.slice();
+        examinations[idx] = nextExam;
+        return { ...prev, examinations };
+      });
+    },
+    [updateStore]
+  );
 
   const duplicateExamination = (id: string) => {
     const source = state.examinations.find((e) => e.id === id);
@@ -502,12 +519,18 @@ export function PariksharthiProvider({ children }: { children: React.ReactNode }
     return copy;
   };
 
-  const deleteExamination = (id: string) => {
-    updateStore((prev) => ({
-      ...prev,
-      examinations: prev.examinations.filter((e) => e.id !== id),
-    }));
-  };
+  const deleteExamination = useCallback(
+    (id: string) => {
+      updateStore((prev) => {
+        if (!prev.examinations.some((e) => e.id === id)) return prev;
+        return {
+          ...prev,
+          examinations: prev.examinations.filter((e) => e.id !== id),
+        };
+      });
+    },
+    [updateStore]
+  );
 
   const addQuestion = (question: Question, attachToExamId?: string) => {
     updateStore((prev) => ({

@@ -100,6 +100,7 @@ export default function LiveMonitoringPage() {
   const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
   const listFetchAtRef = useRef<number>(0);
   const didInitialFreshFetchRef = useRef<boolean>(false);
+  const recentlyClosedExamIdsRef = useRef<Set<string>>(new Set());
 
   const syncServerClockFromSessions = useCallback((list: PublicClassroomSession[]) => {
     const withServerTime = list.find((s) => typeof s.serverNow === 'number');
@@ -128,17 +129,32 @@ export default function LiveMonitoringPage() {
         forceList || !selectedSessionId || nowMs - listFetchAtRef.current >= 24_000;
 
       if (shouldFetchList) {
-        const listRes = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>(
-          forceList ? '/api/sessions?fresh=1' : '/api/sessions',
-          {
-            cache: 'no-store',
-            credentials: 'include',
-            headers,
-          }
-        );
+        const listRes = await safeFetchJson<{
+          sessions?: PublicClassroomSession[];
+          deletedExamIds?: string[];
+        }>(forceList ? '/api/sessions?fresh=1' : '/api/sessions', {
+          cache: 'no-store',
+          credentials: 'include',
+          headers,
+        });
         if (listRes.ok && listRes.data?.sessions) {
           listFetchAtRef.current = Date.now();
-          const nextSessions = listRes.data.sessions;
+          const deletedSet = new Set(listRes.data.deletedExamIds ?? []);
+          const rawSessions = listRes.data.sessions.filter((s) => !deletedSet.has(s.examId));
+          // Reconcile recently closed exams: once server confirms zero active sessions remain for an exam, drop it from the client guard.
+          for (const closedExamId of Array.from(recentlyClosedExamIdsRef.current)) {
+            const hasServerActive = rawSessions.some(
+              (s) => s.examId === closedExamId && s.status !== 'Closed'
+            );
+            if (!hasServerActive) {
+              recentlyClosedExamIdsRef.current.delete(closedExamId);
+            }
+          }
+          const nextSessions = rawSessions.map((s) =>
+            recentlyClosedExamIdsRef.current.has(s.examId) && s.status !== 'Closed'
+              ? { ...s, status: 'Closed' as const }
+              : s
+          );
           syncServerClockFromSessions(nextSessions);
           setSessions(nextSessions);
           broadcastSessionsSynced(nextSessions);
@@ -173,9 +189,14 @@ export default function LiveMonitoringPage() {
           }
           if (detRes.data.session?.status === 'Closed') {
             const closedSess = detRes.data.session;
+            recentlyClosedExamIdsRef.current.add(closedSess.examId);
             listFetchAtRef.current = 0;
             setSessions((prev) => {
-              const updated = prev.map((s) => (s.id === closedSess.id ? closedSess : s));
+              const updated = prev.map((s) =>
+                s.id === closedSess.id || s.examId === closedSess.examId
+                  ? { ...s, status: 'Closed' as const, resultsPublished: closedSess.resultsPublished }
+                  : s
+              );
               broadcastSessionsSynced(updated);
               return updated;
             });
@@ -385,6 +406,7 @@ export default function LiveMonitoringPage() {
       if (typeof updated.serverNow === 'number') {
         setClockOffsetMs(computeClockOffsetMs(updated.serverNow, now));
       }
+      recentlyClosedExamIdsRef.current.delete(activeSession.examId);
       setClockNow(now);
       setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
       updateExamination(activeSession.examId, { status: 'Live' });
@@ -419,9 +441,12 @@ export default function LiveMonitoringPage() {
       const updated = res.data.session;
       const endedExamId = activeSession.examId;
       const endedExamTitle = activeSession.examTitle;
+      recentlyClosedExamIdsRef.current.add(endedExamId);
       listFetchAtRef.current = 0;
       setSessions((prev) => {
-        const nextList = prev.map((s) => (s.id === updated.id ? updated : s));
+        const nextList = prev.filter(
+          (s) => s.id !== updated.id && s.examId !== endedExamId
+        );
         broadcastSessionsSynced(nextList);
         return nextList;
       });

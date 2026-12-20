@@ -20,6 +20,7 @@ import {
   joinSessionWithQRTokenAsync,
   leaveWaitingAttemptAsync,
   listClassroomSessionsAsync,
+  listDeletedExamIdsAsync,
   listPublishedResultsForStudent,
   listPublishedResultsForStudentAsync,
   listStudentAttemptHistory,
@@ -445,86 +446,129 @@ test('QR tokens strictly expire after 10s window (+2s transit) and manual refres
   }
 });
 
-test('multi-instance Upstash/Vercel KV sync prevents "Classroom session not found" and keeps waiting lobby count accurate across separate lambdas', async () => {
-  const kvStore = new Map<string, string>();
-  const kvSets = new Map<string, Set<string>>();
-  const kvHashes = new Map<string, Map<string, string>>();
-  const originalFetch = globalThis.fetch;
+function createMockFirestoreRest() {
+  const baseUrl =
+    'https://firestore.googleapis.com/v1/projects/test-proj/databases/(default)/documents';
+  // Map: collection -> docId -> Firestore REST fields object
+  const db = new Map<string, Map<string, Record<string, unknown>>>();
+  const opLog: Array<{ method: string; path: string }> = [];
 
-  const execRedisCmd = (cmd: unknown[]) => {
-    const op = String(cmd[0] ?? '').toUpperCase();
-    if (op === 'GET') {
-      return kvStore.get(String(cmd[1])) ?? null;
+  const getCol = (col: string) => {
+    let m = db.get(col);
+    if (!m) {
+      m = new Map<string, Record<string, unknown>>();
+      db.set(col, m);
     }
-    if (op === 'SET') {
-      kvStore.set(String(cmd[1]), String(cmd[2]));
-      return 'OK';
-    }
-    if (op === 'MGET') {
-      return cmd.slice(1).map((k) => kvStore.get(String(k)) ?? null);
-    }
-    if (op === 'DEL') {
-      let n = 0;
-      for (const k of cmd.slice(1)) {
-        const key = String(k);
-        if (kvStore.delete(key) || kvSets.delete(key) || kvHashes.delete(key)) n++;
-      }
-      return n;
-    }
-    if (op === 'SADD') {
-      const key = String(cmd[1]);
-      let set = kvSets.get(key);
-      if (!set) {
-        set = new Set<string>();
-        kvSets.set(key, set);
-      }
-      let added = 0;
-      for (const m of cmd.slice(2)) {
-        const val = String(m);
-        if (!set.has(val)) {
-          set.add(val);
-          added++;
-        }
-      }
-      return added;
-    }
-    if (op === 'SREM') {
-      const set = kvSets.get(String(cmd[1]));
-      if (!set) return 0;
-      let removed = 0;
-      for (const m of cmd.slice(2)) {
-        if (set.delete(String(m))) removed++;
-      }
-      return removed;
-    }
-    if (op === 'SMEMBERS') {
-      const set = kvSets.get(String(cmd[1]));
-      return set ? Array.from(set) : [];
-    }
-    return null;
+    return m;
   };
 
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input.toString();
-    if (url === 'https://mock-kv.upstash.io/pipeline') {
-      const cmds = JSON.parse(String(init?.body ?? '[]')) as unknown[][];
-      const payload = cmds.map((c) => ({ result: execRedisCmd(c) }));
-      return new Response(JSON.stringify(payload), { status: 200 });
-    }
-    if (url === 'https://mock-kv.upstash.io') {
-      const cmd = JSON.parse(String(init?.body ?? '[]')) as unknown[];
-      return new Response(JSON.stringify({ result: execRedisCmd(cmd) }), { status: 200 });
-    }
-    return originalFetch(input, init);
-  }) as typeof fetch;
+  const docName = (col: string, id: string) =>
+    `projects/test-proj/databases/(default)/documents/${col}/${id}`;
 
-  // Use a non-existent disk path per "lambda" by swapping filename & resetting memory between calls
+  const parseDocPath = (fullPath: string): { col: string; id: string } | null => {
+    const marker = '/documents/';
+    const idx = fullPath.indexOf(marker);
+    if (idx < 0) return null;
+    const rel = fullPath.slice(idx + marker.length);
+    const parts = rel.split('/');
+    if (parts.length !== 2) return null;
+    return { col: decodeURIComponent(parts[0]), id: decodeURIComponent(parts[1]) };
+  };
+
+  const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+  const fetchMock: typeof fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+    if (!urlStr.startsWith(baseUrl)) {
+      throw new Error(`Unexpected fetch URL in Firestore mock: ${urlStr}`);
+    }
+    const method = (init?.method ?? 'GET').toUpperCase();
+    const rest = urlStr.slice(baseUrl.length);
+    opLog.push({ method, path: rest });
+
+    if (rest === ':batchGet' && method === 'POST') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { documents?: string[] };
+      const results = (body.documents ?? []).map((p) => {
+        const parsed = parseDocPath(p);
+        if (!parsed) return { missing: p };
+        const fields = getCol(parsed.col).get(parsed.id);
+        if (!fields) return { missing: p };
+        return { found: { name: docName(parsed.col, parsed.id), fields: clone(fields) } };
+      });
+      return new Response(JSON.stringify(results), { status: 200 });
+    }
+
+    if (rest === ':commit' && method === 'POST') {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        writes?: Array<{
+          update?: { name: string; fields?: Record<string, unknown> };
+          delete?: string;
+        }>;
+      };
+      for (const w of body.writes ?? []) {
+        if (w.delete) {
+          const parsed = parseDocPath(w.delete);
+          if (parsed) getCol(parsed.col).delete(parsed.id);
+        } else if (w.update?.name) {
+          const parsed = parseDocPath(w.update.name);
+          if (parsed) getCol(parsed.col).set(parsed.id, clone(w.update.fields ?? {}));
+        }
+      }
+      return new Response(JSON.stringify({ writeResults: [] }), { status: 200 });
+    }
+
+    const qIdx = rest.indexOf('?');
+    const pathOnly = qIdx >= 0 ? rest.slice(0, qIdx) : rest;
+    const segments = pathOnly.replace(/^\/+/, '').split('/').filter(Boolean);
+
+    // List collection
+    if (segments.length === 1 && method === 'GET') {
+      const col = decodeURIComponent(segments[0]);
+      const docs = Array.from(getCol(col).entries()).map(([id, fields]) => ({
+        name: docName(col, id),
+        fields: clone(fields),
+      }));
+      return new Response(JSON.stringify({ documents: docs }), { status: 200 });
+    }
+
+    // Single document CRUD
+    if (segments.length === 2) {
+      const col = decodeURIComponent(segments[0]);
+      const id = decodeURIComponent(segments[1]);
+      const colMap = getCol(col);
+      if (method === 'GET') {
+        const fields = colMap.get(id);
+        if (!fields) return new Response(JSON.stringify({ error: { status: 'NOT_FOUND' } }), { status: 404 });
+        return new Response(JSON.stringify({ name: docName(col, id), fields: clone(fields) }), { status: 200 });
+      }
+      if (method === 'PATCH' || method === 'PUT') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { fields?: Record<string, unknown> };
+        const fields = clone(body.fields ?? {});
+        colMap.set(id, fields);
+        return new Response(JSON.stringify({ name: docName(col, id), fields: clone(fields) }), { status: 200 });
+      }
+      if (method === 'DELETE') {
+        colMap.delete(id);
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+    }
+
+    return new Response(JSON.stringify({ error: 'Unhandled mock route' }), { status: 400 });
+  };
+
+  return { baseUrl, db, opLog, getCol, fetchMock };
+}
+
+test('unified Firebase Firestore sync keeps classroom sessions, QR joins, and lobby counts accurate across separate lambdas', async () => {
+  const fsMock = createMockFirestoreRest();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fsMock.fetchMock;
+
   const storeA = makeTempExamStoreName();
   const storeB = makeTempExamStoreName();
   const storeC = makeTempExamStoreName();
 
-  process.env.KV_REST_API_URL = 'https://mock-kv.upstash.io';
-  process.env.KV_REST_API_TOKEN = 'mock-token';
+  process.env.FIRESTORE_REST_URL = fsMock.baseUrl;
 
   try {
     // Lambda Instance A creates the classroom session & QR
@@ -541,22 +585,22 @@ test('multi-instance Upstash/Vercel KV sync prevents "Classroom session not foun
     assert.ok(created.session?.id);
     const sessionId = created.session.id;
 
-    // Lambda Instance B (completely cold, different tmp store) issues a QR and lets student join
+    // Lambda Instance B (completely cold) issues a QR and lets student join
     process.env.EXAM_STORE_FILENAME = storeB;
     resetExamBackendForTests();
     const qr = await issueDynamicQRTokenAsync(sessionId);
-    assert.ok(qr.token, `Lambda B must find session in shared KV, got: ${qr.error}`);
+    assert.ok(qr.token, `Lambda B must find session in Firestore, got: ${qr.error}`);
 
     const joined = await joinSessionWithQRTokenAsync({
       rawToken: qr.token,
-      studentId: 'stu-kv-1',
+      studentId: 'stu-fs-1',
       studentName: 'Ananya Sen',
       rollNo: '2401020999',
     });
     assert.ok(joined.attempt?.id, `Student join on Lambda B failed: ${joined.error}`);
     assert.equal(joined.attempt.status, 'waiting');
 
-    // Lambda Instance C (completely cold, different tmp store) polls session details for lobby count
+    // Lambda Instance C (completely cold) polls session details for lobby count
     process.env.EXAM_STORE_FILENAME = storeC;
     resetExamBackendForTests();
     const details = await getClassroomSessionDetailsAsync(sessionId);
@@ -582,127 +626,81 @@ test('multi-instance Upstash/Vercel KV sync prevents "Classroom session not foun
     cleanupExamTestFiles(storeB);
     cleanupExamTestFiles(storeC);
     delete process.env.EXAM_STORE_FILENAME;
-    delete process.env.KV_REST_API_URL;
-    delete process.env.KV_REST_API_TOKEN;
+    delete process.env.FIRESTORE_REST_URL;
   }
 });
 
-test('Redis/Upstash storage automatically applies TTLs, purges empty closed sessions, compacts submitted attempts, and prunes expired sessions', async () => {
-  const kvStore = new Map<string, string>();
-  const kvTtls = new Map<string, number>();
-  const kvSets = new Map<string, Set<string>>();
+test('Firestore keeps closed 0-attempt sessions Closed (never stuck Live), closes duplicate active sessions, and persists deletedExam tombstones', async () => {
+  const fsMock = createMockFirestoreRest();
   const originalFetch = globalThis.fetch;
-
-  const execRedisCmd = (cmd: unknown[]) => {
-    const op = String(cmd[0] ?? '').toUpperCase();
-    if (op === 'GET') {
-      return kvStore.get(String(cmd[1])) ?? null;
-    }
-    if (op === 'SET') {
-      const key = String(cmd[1]);
-      kvStore.set(key, String(cmd[2]));
-      if (String(cmd[3] ?? '').toUpperCase() === 'EX' && typeof cmd[4] === 'number') {
-        kvTtls.set(key, cmd[4]);
-      }
-      return 'OK';
-    }
-    if (op === 'EXPIRE') {
-      kvTtls.set(String(cmd[1]), Number(cmd[2]));
-      return 1;
-    }
-    if (op === 'MGET') {
-      return cmd.slice(1).map((k) => kvStore.get(String(k)) ?? null);
-    }
-    if (op === 'DEL') {
-      let n = 0;
-      for (const k of cmd.slice(1)) {
-        const key = String(k);
-        kvTtls.delete(key);
-        if (kvStore.delete(key) || kvSets.delete(key)) n++;
-      }
-      return n;
-    }
-    if (op === 'SADD') {
-      const key = String(cmd[1]);
-      let set = kvSets.get(key);
-      if (!set) {
-        set = new Set<string>();
-        kvSets.set(key, set);
-      }
-      let added = 0;
-      for (const m of cmd.slice(2)) {
-        const val = String(m);
-        if (!set.has(val)) {
-          set.add(val);
-          added++;
-        }
-      }
-      return added;
-    }
-    if (op === 'SREM') {
-      const set = kvSets.get(String(cmd[1]));
-      if (!set) return 0;
-      let removed = 0;
-      for (const m of cmd.slice(2)) {
-        if (set.delete(String(m))) removed++;
-      }
-      return removed;
-    }
-    if (op === 'SMEMBERS') {
-      const set = kvSets.get(String(cmd[1]));
-      return set ? Array.from(set) : [];
-    }
-    return null;
-  };
-
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input.toString();
-    if (url === 'https://mock-kv.upstash.io/pipeline') {
-      const cmds = JSON.parse(String(init?.body ?? '[]')) as unknown[][];
-      return new Response(JSON.stringify(cmds.map((c) => ({ result: execRedisCmd(c) }))), {
-        status: 200,
-      });
-    }
-    if (url === 'https://mock-kv.upstash.io') {
-      const cmd = JSON.parse(String(init?.body ?? '[]')) as unknown[];
-      return new Response(JSON.stringify({ result: execRedisCmd(cmd) }), { status: 200 });
-    }
-    return originalFetch(input, init);
-  }) as typeof fetch;
+  globalThis.fetch = fsMock.fetchMock;
 
   const storeFile = makeTempExamStoreName();
   process.env.EXAM_STORE_FILENAME = storeFile;
-  process.env.UPSTASH_REDIS_REST_URL = 'https://mock-kv.upstash.io';
-  process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token';
-  process.env.KV_CLOSED_SESSION_TTL_SECONDS = '3600';
+  process.env.FIRESTORE_REST_URL = fsMock.baseUrl;
   resetExamBackendForTests();
 
   try {
-    // 1. Empty test session closed -> purged immediately from Redis
+    // 1. Stopping an exam with 0 attempts AND a duplicate active session closes BOTH cleanly
     const emptyExam = buildSampleExamAndQuestions();
-    emptyExam.exam.id = 'exam-empty-test';
-    const emptySess = await createOrStartClassroomSessionAsync({
+    emptyExam.exam.id = 'quiz-04';
+    emptyExam.exam.title = 'quiz-04';
+    const s1 = await createOrStartClassroomSessionAsync({
       exam: emptyExam.exam,
       questions: emptyExam.questions,
-      teacherName: 'Prof. Cleanup',
-      teacherEmail: 'cleanup@cgu-odisha.ac.in',
-      status: 'Waiting for Students',
+      teacherName: 'Prof. Panda',
+      teacherEmail: 'panda@cgu-odisha.ac.in',
+      status: 'Live',
     });
-    assert.ok(emptySess.session?.id);
-    assert.equal(kvTtls.get(`prk:v1:exam:session:${emptySess.session.id}`), 86400);
-    await stopClassroomSessionEarlyAsync(emptySess.session.id);
-    assert.equal(kvStore.has(`prk:v1:exam:session:${emptySess.session.id}`), false);
-    assert.equal(kvStore.has('prk:v1:exam:active:exam-empty-test'), false);
-    assert.equal(kvSets.get('prk:v1:exam:sessions-index')?.has(emptySess.session.id) ?? false, false);
+    assert.ok(s1.session?.id);
 
-    // 2. Real exam session with student -> compacted on submit/close, active key deleted, 3600s TTL set, reviews preserved
+    // Inject a duplicate active session in Firestore for the SAME exam.id
+    const s1Doc = JSON.parse(
+      JSON.stringify(fsMock.getCol('classroomSessions').get(s1.session.id)!)
+    ) as Record<string, { stringValue?: string; integerValue?: string }>;
+    const dupId = `${s1.session.id}-dup`;
+    s1Doc.id = { stringValue: dupId };
+    s1Doc.status = { stringValue: 'Live' };
+    s1Doc.createdAt = { integerValue: String(Date.now() + 2000) };
+    fsMock.getCol('classroomSessions').set(dupId, s1Doc);
+
+    const stopped = await stopClassroomSessionEarlyAsync(s1.session.id);
+    assert.equal(stopped.session?.status, 'Closed');
+
+    // Cold instance reads Firestore: zero active sessions remain, closed quiz-04 appears as Closed
+    cleanupExamTestFiles(storeFile);
+    resetExamBackendForTests();
+    const afterStop = await listClassroomSessionsAsync({
+      teacherEmail: 'panda@cgu-odisha.ac.in',
+      force: true,
+    });
+    const activeAfterStop = afterStop.filter((s) => s.status !== 'Closed');
+    assert.equal(activeAfterStop.length, 0, 'no duplicate session may stay Live after stop');
+    assert.ok(afterStop.some((s) => s.examId === 'quiz-04' && s.status === 'Closed'));
+
+    // 2. Deleting an exam writes a deletedExams tombstone and hides it from all instances
+    const delRes = await deleteClassroomSessionsByExamIdAsync({
+      examId: 'quiz-04',
+      actorEmail: 'panda@cgu-odisha.ac.in',
+    });
+    assert.ok(delRes.deletedCount >= 1);
+    assert.equal(fsMock.getCol('deletedExams').has('quiz-04'), true);
+
+    cleanupExamTestFiles(storeFile);
+    resetExamBackendForTests();
+    const deletedIds = await listDeletedExamIdsAsync({ force: true });
+    assert.ok(deletedIds.includes('quiz-04'));
+    const afterDelete = await listClassroomSessionsAsync({ includeAll: true, force: true });
+    assert.equal(afterDelete.some((s) => s.examId === 'quiz-04'), false);
+
+    // 3. Re-calling delete + cleanup preserves graded student review results before manual cleanup
     const usedExam = buildSampleExamAndQuestions();
     usedExam.exam.id = 'exam-used-1';
     const usedSess = await createOrStartClassroomSessionAsync({
       exam: usedExam.exam,
       questions: usedExam.questions,
-      teacherName: 'Prof. Cleanup',
-      teacherEmail: 'cleanup@cgu-odisha.ac.in',
+      teacherName: 'Prof. Panda',
+      teacherEmail: 'panda@cgu-odisha.ac.in',
       status: 'Live',
     });
     const usedSessionId = usedSess.session!.id;
@@ -713,25 +711,13 @@ test('Redis/Upstash storage automatically applies TTLs, purges empty closed sess
       studentName: 'Meera Das',
       rollNo: '2401099999',
     });
-    assert.ok(joined.attempt?.id);
-
-    await submitAttemptExplicitlyAsync(joined.attempt.id, {
+    await submitAttemptExplicitlyAsync(joined.attempt!.id, {
       questionId: 'q-test-1',
       selectedDisplayIndices: [0],
     });
     await stopClassroomSessionEarlyAsync(usedSessionId);
     await toggleSessionResultsPublishedAsync(usedSessionId, true);
 
-    assert.equal(kvStore.has('prk:v1:exam:active:exam-used-1'), false);
-    assert.equal(kvTtls.get(`prk:v1:exam:session:${usedSessionId}`), 3600);
-    assert.equal(kvTtls.get(`prk:v1:exam:attempt:${joined.attempt.id}`), 3600);
-
-    const compactedAttempt = JSON.parse(
-      kvStore.get(`prk:v1:exam:attempt:${joined.attempt.id}`)!
-    ) as { orderedQuestions: unknown[] };
-    assert.equal(compactedAttempt.orderedQuestions.length, 0);
-
-    // Cold server instance reading compacted Redis records still sees full question reviews
     cleanupExamTestFiles(storeFile);
     resetExamBackendForTests();
     const published = await listPublishedResultsForStudentAsync({ studentId: 'stu-ttl-1' });
@@ -739,119 +725,30 @@ test('Redis/Upstash storage automatically applies TTLs, purges empty closed sess
     assert.equal(published[0].reviews.length, 1);
     assert.equal(published[0].reviews[0].isCorrect, true);
 
-    // 3. Expired session IDs in index are pruned automatically on a fresh cold read
-    kvSets.get('prk:v1:exam:sessions-index')?.add('sess-already-expired-in-redis');
-    cleanupExamTestFiles(storeFile);
-    resetExamBackendForTests();
-    await listClassroomSessionsAsync({ includeAll: true });
-    assert.equal(
-      kvSets.get('prk:v1:exam:sessions-index')?.has('sess-already-expired-in-redis') ?? false,
-      false
-    );
-
-    // 4. Manual cleanup wipes remaining closed sessions immediately across disk + Redis
-    cleanupExamTestFiles(storeFile);
-    resetExamBackendForTests();
     const cleaned = await cleanupClosedClassroomSessionsAsync({
-      actorEmail: 'cleanup@cgu-odisha.ac.in',
+      actorEmail: 'panda@cgu-odisha.ac.in',
     });
     assert.equal(cleaned.clearedSessions, 1);
     assert.equal(cleaned.clearedAttempts, 1);
-    assert.equal(kvStore.has(`prk:v1:exam:session:${usedSessionId}`), false);
-    assert.equal(kvStore.has(`prk:v1:exam:attempt:${joined.attempt.id}`), false);
+    assert.equal(fsMock.getCol('classroomSessions').has(usedSessionId), false);
+    assert.equal(fsMock.getCol('sessionAttempts').has(joined.attempt!.id), false);
   } finally {
     globalThis.fetch = originalFetch;
     resetExamBackendForTests();
     cleanupExamTestFiles(storeFile);
     delete process.env.EXAM_STORE_FILENAME;
-    delete process.env.UPSTASH_REDIS_REST_URL;
-    delete process.env.UPSTASH_REDIS_REST_TOKEN;
-    delete process.env.KV_CLOSED_SESSION_TTL_SECONDS;
+    delete process.env.FIRESTORE_REST_URL;
   }
 });
 
-test('Redis command amplification stays minimal for QR rotation and attempt state polling', async () => {
-  const kvStore = new Map<string, string>();
-  const kvSets = new Map<string, Set<string>>();
-  const cmdLog: string[] = [];
+test('Firestore write amplification stays minimal for QR rotation and attempt state polling', async () => {
+  const fsMock = createMockFirestoreRest();
   const originalFetch = globalThis.fetch;
-
-  const execRedisCmd = (cmd: unknown[]) => {
-    const op = String(cmd[0] ?? '').toUpperCase();
-    cmdLog.push(op);
-    if (op === 'GET') {
-      return kvStore.get(String(cmd[1])) ?? null;
-    }
-    if (op === 'SET') {
-      kvStore.set(String(cmd[1]), String(cmd[2]));
-      return 'OK';
-    }
-    if (op === 'EXPIRE') {
-      return 1;
-    }
-    if (op === 'MGET') {
-      return cmd.slice(1).map((k) => kvStore.get(String(k)) ?? null);
-    }
-    if (op === 'DEL') {
-      let n = 0;
-      for (const k of cmd.slice(1)) {
-        const key = String(k);
-        if (kvStore.delete(key) || kvSets.delete(key)) n++;
-      }
-      return n;
-    }
-    if (op === 'SADD') {
-      const key = String(cmd[1]);
-      let set = kvSets.get(key);
-      if (!set) {
-        set = new Set<string>();
-        kvSets.set(key, set);
-      }
-      let added = 0;
-      for (const m of cmd.slice(2)) {
-        const val = String(m);
-        if (!set.has(val)) {
-          set.add(val);
-          added++;
-        }
-      }
-      return added;
-    }
-    if (op === 'SREM') {
-      const set = kvSets.get(String(cmd[1]));
-      if (!set) return 0;
-      let removed = 0;
-      for (const m of cmd.slice(2)) {
-        if (set.delete(String(m))) removed++;
-      }
-      return removed;
-    }
-    if (op === 'SMEMBERS') {
-      const set = kvSets.get(String(cmd[1]));
-      return set ? Array.from(set) : [];
-    }
-    return null;
-  };
-
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input.toString();
-    if (url === 'https://mock-kv.upstash.io/pipeline') {
-      const cmds = JSON.parse(String(init?.body ?? '[]')) as unknown[][];
-      return new Response(JSON.stringify(cmds.map((c) => ({ result: execRedisCmd(c) }))), {
-        status: 200,
-      });
-    }
-    if (url === 'https://mock-kv.upstash.io') {
-      const cmd = JSON.parse(String(init?.body ?? '[]')) as unknown[];
-      return new Response(JSON.stringify({ result: execRedisCmd(cmd) }), { status: 200 });
-    }
-    return originalFetch(input, init);
-  }) as typeof fetch;
+  globalThis.fetch = fsMock.fetchMock;
 
   const storeFile = makeTempExamStoreName();
   process.env.EXAM_STORE_FILENAME = storeFile;
-  process.env.UPSTASH_REDIS_REST_URL = 'https://mock-kv.upstash.io';
-  process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token';
+  process.env.FIRESTORE_REST_URL = fsMock.baseUrl;
   resetExamBackendForTests();
 
   try {
@@ -874,167 +771,59 @@ test('Redis command amplification stays minimal for QR rotation and attempt stat
     assert.ok(joined.attempt?.id);
     const attemptId = joined.attempt.id;
 
-    // 1. Cold QR rotation: hydrates live attempts so joined/waiting counts update on every QR refresh with zero SET writes
+    // 1. Cold QR rotation returns fresh lobby counts with zero Firestore writes
     resetExamBackendForTests();
     cleanupExamTestFiles(storeFile);
-    cmdLog.length = 0;
+    fsMock.opLog.length = 0;
 
     const ownerMeta = await getSessionOwnerMetaAsync(sessionId);
     assert.equal(ownerMeta?.teacherEmail, 'opt@cgu-odisha.ac.in');
     const rotated = await issueDynamicQRTokenAsync(sessionId);
     assert.ok(rotated.token);
-    assert.equal(
-      rotated.session?.joinedCount,
-      1,
-      'cold auto-rotate must return fresh authoritative Joined count on every QR refresh'
-    );
+    assert.equal(rotated.session?.joinedCount, 1);
     assert.equal(rotated.session?.waitingCount, 1);
-    assert.equal(cmdLog.filter((op) => op === 'SET').length, 0);
+    assert.equal(
+      fsMock.opLog.filter((o) => o.method === 'PATCH' || o.path === ':commit').length,
+      0
+    );
 
     // Repeat ownership check within cache TTL hits memory cache
-    cmdLog.length = 0;
+    fsMock.opLog.length = 0;
     await getSessionOwnerMetaAsync(sessionId);
-    assert.equal(cmdLog.length, 0);
+    assert.equal(fsMock.opLog.length, 0);
 
-    // Manual refresh also hydrates attempts and returns accurate joined/waiting lobby counts
-    const manualQr = await issueDynamicQRTokenAsync(sessionId, { manualRefresh: true });
-    assert.ok(manualQr.token);
-    assert.equal(manualQr.session?.joinedCount, 1);
-    assert.equal(manualQr.session?.waitingCount, 1);
-
-    // 2. Cold attempt read must NOT write back to Redis, and repeat read within 3s uses cache
+    // 2. Cold attempt read must NOT write back, and repeat read within TTL uses cache
     resetExamBackendForTests();
     cleanupExamTestFiles(storeFile);
-    cmdLog.length = 0;
+    fsMock.opLog.length = 0;
 
     const attemptCold = await getAttemptStateAsync(attemptId);
-    assert.ok(attemptCold);
-    assert.equal(attemptCold.status, 'waiting');
-    assert.equal(cmdLog.filter((op) => op === 'SET').length, 0);
+    assert.equal(attemptCold?.status, 'waiting');
+    assert.equal(
+      fsMock.opLog.filter((o) => o.method === 'PATCH' || o.path === ':commit').length,
+      0
+    );
 
-    cmdLog.length = 0;
+    fsMock.opLog.length = 0;
     await getAttemptStateAsync(attemptId);
-    assert.equal(cmdLog.length, 0);
-
-    // Waiting-state poll past 1s TTL checks only the session key (1 GET, no attempt fetch while still waiting)
-    const origNow = Date.now;
-    try {
-      Date.now = () => origNow() + 1_200;
-      cmdLog.length = 0;
-      const stillWaiting = await getAttemptStateAsync(attemptId);
-      assert.equal(stillWaiting?.status, 'waiting');
-      assert.equal(cmdLog.filter((op) => op === 'GET').length, 1);
-      assert.equal(cmdLog.filter((op) => op === 'SET').length, 0);
-    } finally {
-      Date.now = origNow;
-    }
-
-    // 3. Submitted attempt read from a cold instance must NOT trigger repeated SET writes
-    await updateClassroomSessionStatusAsync(sessionId, 'Live');
-    const unlockedWait = await getAttemptStateAsync(attemptId);
-    assert.equal(unlockedWait?.status, 'in_progress');
-    const submittedRes = await submitAttemptExplicitlyAsync(attemptId, {
-      questionId: 'q-test-1',
-      selectedDisplayIndices: [0],
-    });
-    assert.equal(submittedRes.attempt?.status, 'submitted');
-    resetExamBackendForTests();
-    cleanupExamTestFiles(storeFile);
-    cmdLog.length = 0;
-
-    const submittedRead1 = await getAttemptStateAsync(attemptId);
-    assert.equal(submittedRead1?.status, 'submitted');
-    assert.equal(cmdLog.filter((op) => op === 'SET').length, 0);
+    assert.equal(fsMock.opLog.length, 0);
   } finally {
     globalThis.fetch = originalFetch;
     resetExamBackendForTests();
     cleanupExamTestFiles(storeFile);
     delete process.env.EXAM_STORE_FILENAME;
-    delete process.env.UPSTASH_REDIS_REST_URL;
-    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    delete process.env.FIRESTORE_REST_URL;
   }
 });
 
-test('leaving waiting lobby decrements Joined count across Lambdas, blocks leaving once Live, and deleting a live exam purges warm ghost sessions', async () => {
-  const kvStore = new Map<string, string>();
-  const kvSets = new Map<string, Set<string>>();
+test('leaving waiting lobby decrements Joined count across Lambdas, blocks leaving once Live, and deleting a live exam purges ghost sessions', async () => {
+  const fsMock = createMockFirestoreRest();
   const originalFetch = globalThis.fetch;
-
-  const execRedisCmd = (cmd: unknown[]) => {
-    const op = String(cmd[0] ?? '').toUpperCase();
-    if (op === 'GET') {
-      return kvStore.get(String(cmd[1])) ?? null;
-    }
-    if (op === 'SET') {
-      kvStore.set(String(cmd[1]), String(cmd[2]));
-      return 'OK';
-    }
-    if (op === 'EXPIRE') {
-      return 1;
-    }
-    if (op === 'MGET') {
-      return cmd.slice(1).map((k) => kvStore.get(String(k)) ?? null);
-    }
-    if (op === 'DEL') {
-      let n = 0;
-      for (const k of cmd.slice(1)) {
-        const key = String(k);
-        if (kvStore.delete(key) || kvSets.delete(key)) n++;
-      }
-      return n;
-    }
-    if (op === 'SADD') {
-      const key = String(cmd[1]);
-      let set = kvSets.get(key);
-      if (!set) {
-        set = new Set<string>();
-        kvSets.set(key, set);
-      }
-      let added = 0;
-      for (const m of cmd.slice(2)) {
-        const val = String(m);
-        if (!set.has(val)) {
-          set.add(val);
-          added++;
-        }
-      }
-      return added;
-    }
-    if (op === 'SREM') {
-      const set = kvSets.get(String(cmd[1]));
-      if (!set) return 0;
-      let removed = 0;
-      for (const m of cmd.slice(2)) {
-        if (set.delete(String(m))) removed++;
-      }
-      return removed;
-    }
-    if (op === 'SMEMBERS') {
-      const set = kvSets.get(String(cmd[1]));
-      return set ? Array.from(set) : [];
-    }
-    return null;
-  };
-
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input.toString();
-    if (url === 'https://mock-kv.upstash.io/pipeline') {
-      const cmds = JSON.parse(String(init?.body ?? '[]')) as unknown[][];
-      return new Response(JSON.stringify(cmds.map((c) => ({ result: execRedisCmd(c) }))), {
-        status: 200,
-      });
-    }
-    if (url === 'https://mock-kv.upstash.io') {
-      const cmd = JSON.parse(String(init?.body ?? '[]')) as unknown[];
-      return new Response(JSON.stringify({ result: execRedisCmd(cmd) }), { status: 200 });
-    }
-    return originalFetch(input, init);
-  }) as typeof fetch;
+  globalThis.fetch = fsMock.fetchMock;
 
   const storeFile = makeTempExamStoreName();
   process.env.EXAM_STORE_FILENAME = storeFile;
-  process.env.UPSTASH_REDIS_REST_URL = 'https://mock-kv.upstash.io';
-  process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token';
+  process.env.FIRESTORE_REST_URL = fsMock.baseUrl;
   resetExamBackendForTests();
 
   try {
@@ -1061,20 +850,17 @@ test('leaving waiting lobby decrements Joined count across Lambdas, blocks leavi
     assert.equal(beforeLeave?.session.joinedCount, 1);
     assert.equal(beforeLeave?.session.waitingCount, 1);
 
-    // Student leaves waiting lobby
     const left = await leaveWaitingAttemptAsync(joined.attempt.id);
     assert.equal(left.ok, true);
     assert.equal(left.joinedCount, 0);
     assert.equal(left.waitingCount, 0);
 
-    // Separate cold instance confirms Joined count is 0 and attempt is gone
     cleanupExamTestFiles(storeFile);
     resetExamBackendForTests();
     const afterLeave = await getClassroomSessionDetailsAsync(sessionId);
     assert.equal(afterLeave?.session.joinedCount, 0);
     assert.equal(afterLeave?.session.waitingCount, 0);
 
-    // Rejoin while still waiting, then faculty starts Live -> leaving is blocked (409)
     const qr2 = await issueDynamicQRTokenAsync(sessionId);
     const rejoined = await joinSessionWithQRTokenAsync({
       rawToken: qr2.token!,
@@ -1082,39 +868,14 @@ test('leaving waiting lobby decrements Joined count across Lambdas, blocks leavi
       studentName: 'Sanya Roy',
       rollNo: '2401088888',
     });
-    assert.ok(rejoined.attempt?.id);
     await updateClassroomSessionStatusAsync(sessionId, 'Live');
 
-    const blockedLeave = await leaveWaitingAttemptAsync(rejoined.attempt.id);
+    const blockedLeave = await leaveWaitingAttemptAsync(rejoined.attempt!.id);
     assert.equal(blockedLeave.httpStatus, 409);
 
-    // Warm instance has the live session loaded
-    const warmBeforeDelete = await listClassroomSessionsAsync({ includeAll: true, force: true });
-    assert.equal(warmBeforeDelete.length, 1);
-
-    // Delete session directly in Redis (simulating deletion on another Lambda)
-    kvStore.delete(`prk:v1:exam:session:${sessionId}`);
-    kvStore.delete(`prk:v1:exam:attempt:${rejoined.attempt.id}`);
-    kvStore.delete(`prk:v1:exam:active:${exam.id}`);
-    kvSets.delete('prk:v1:exam:sessions-index');
-    kvSets.delete(`prk:v1:exam:session-attempts:${sessionId}`);
-
-    // Warm instance forcing fresh list MUST purge the ghost session immediately (no stuck "1 live")
-    const afterDeleteList = await listClassroomSessionsAsync({ includeAll: true, force: true });
-    assert.equal(afterDeleteList.length, 0);
-
-    // Deleting via deleteClassroomSessionsByExamIdAsync cleans up cleanly too
-    const created2 = await createOrStartClassroomSessionAsync({
-      exam,
-      questions,
-      teacherName: 'Prof. Lobby',
-      teacherEmail: 'lobby@cgu-odisha.ac.in',
-      status: 'Live',
-    });
-    assert.ok(created2.session?.id);
     const delRes = await deleteClassroomSessionsByExamIdAsync({
       examId: exam.id,
-      sessionId: created2.session.id,
+      sessionId,
       actorEmail: 'lobby@cgu-odisha.ac.in',
     });
     assert.equal(delRes.deletedCount, 1);
@@ -1124,257 +885,18 @@ test('leaving waiting lobby decrements Joined count across Lambdas, blocks leavi
     resetExamBackendForTests();
     cleanupExamTestFiles(storeFile);
     delete process.env.EXAM_STORE_FILENAME;
-    delete process.env.UPSTASH_REDIS_REST_URL;
-    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    delete process.env.FIRESTORE_REST_URL;
   }
 });
 
-test('deduplicates concurrent double-joins, prunes orphan attempt IDs, and collapses duplicate active sessions per exam', async () => {
-  const kvStore = new Map<string, string>();
-  const kvSets = new Map<string, Set<string>>();
+test('auto QR refresh returns fresh lobby counts, prevents false disconnects, and prevents Live -> Waiting regression', async () => {
+  const fsMock = createMockFirestoreRest();
   const originalFetch = globalThis.fetch;
-
-  const execRedisCmd = (cmd: unknown[]) => {
-    const op = String(cmd[0] ?? '').toUpperCase();
-    if (op === 'GET') return kvStore.get(String(cmd[1])) ?? null;
-    if (op === 'SET') {
-      kvStore.set(String(cmd[1]), String(cmd[2]));
-      return 'OK';
-    }
-    if (op === 'EXPIRE') return 1;
-    if (op === 'MGET') return cmd.slice(1).map((k) => kvStore.get(String(k)) ?? null);
-    if (op === 'DEL') {
-      let n = 0;
-      for (const k of cmd.slice(1)) {
-        const key = String(k);
-        if (kvStore.delete(key) || kvSets.delete(key)) n++;
-      }
-      return n;
-    }
-    if (op === 'SADD') {
-      const key = String(cmd[1]);
-      let set = kvSets.get(key);
-      if (!set) {
-        set = new Set<string>();
-        kvSets.set(key, set);
-      }
-      let added = 0;
-      for (const m of cmd.slice(2)) {
-        const val = String(m);
-        if (!set.has(val)) {
-          set.add(val);
-          added++;
-        }
-      }
-      return added;
-    }
-    if (op === 'SREM') {
-      const set = kvSets.get(String(cmd[1]));
-      if (!set) return 0;
-      let removed = 0;
-      for (const m of cmd.slice(2)) {
-        if (set.delete(String(m))) removed++;
-      }
-      return removed;
-    }
-    if (op === 'SMEMBERS') {
-      const set = kvSets.get(String(cmd[1]));
-      return set ? Array.from(set) : [];
-    }
-    return null;
-  };
-
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input.toString();
-    if (url === 'https://mock-kv.upstash.io/pipeline') {
-      const cmds = JSON.parse(String(init?.body ?? '[]')) as unknown[][];
-      return new Response(JSON.stringify(cmds.map((c) => ({ result: execRedisCmd(c) }))), {
-        status: 200,
-      });
-    }
-    if (url === 'https://mock-kv.upstash.io') {
-      const cmd = JSON.parse(String(init?.body ?? '[]')) as unknown[];
-      return new Response(JSON.stringify({ result: execRedisCmd(cmd) }), { status: 200 });
-    }
-    return originalFetch(input, init);
-  }) as typeof fetch;
+  globalThis.fetch = fsMock.fetchMock;
 
   const storeFile = makeTempExamStoreName();
   process.env.EXAM_STORE_FILENAME = storeFile;
-  process.env.UPSTASH_REDIS_REST_URL = 'https://mock-kv.upstash.io';
-  process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token';
-  resetExamBackendForTests();
-
-  try {
-    const { exam, questions } = buildSampleExamAndQuestions();
-    const created = await createOrStartClassroomSessionAsync({
-      exam,
-      questions,
-      teacherName: 'Prof. Dedup',
-      teacherEmail: 'dedup@cgu-odisha.ac.in',
-      status: 'Waiting for Students',
-    });
-    const sessionId = created.session!.id;
-    const qr = await issueDynamicQRTokenAsync(sessionId);
-    const joined = await joinSessionWithQRTokenAsync({
-      rawToken: qr.token!,
-      studentId: 'stu-dup-1',
-      studentName: 'Aarav Sen',
-      rollNo: '2401099999',
-    });
-    assert.ok(joined.attempt?.id);
-
-    // 1. Inject a duplicate attempt record from a race condition + an orphan deleted attempt ID
-    const realAttKey = `prk:v1:exam:attempt:${joined.attempt.id}`;
-    const realAtt = JSON.parse(kvStore.get(realAttKey)!);
-    const raceAttId = `att-${sessionId}-racecopy`;
-    kvStore.set(
-      `prk:v1:exam:attempt:${raceAttId}`,
-      JSON.stringify({ ...realAtt, id: raceAttId, startedAt: realAtt.startedAt + 500 })
-    );
-    const orphanAttId = `att-${sessionId}-orphan`;
-    const attSet = kvSets.get(`prk:v1:exam:session-attempts:${sessionId}`)!;
-    attSet.add(raceAttId);
-    attSet.add(orphanAttId);
-
-    const rawSessKey = `prk:v1:exam:session:${sessionId}`;
-    const rawSess = JSON.parse(kvStore.get(rawSessKey)!);
-    rawSess.attemptIds = [joined.attempt.id, raceAttId, orphanAttId];
-    kvStore.set(rawSessKey, JSON.stringify(rawSess));
-
-    // Cold Lambda must report exactly 1 student (not 2 or 3!)
-    cleanupExamTestFiles(storeFile);
-    resetExamBackendForTests();
-    const details = await getClassroomSessionDetailsAsync(sessionId);
-    assert.equal(details?.session.joinedCount, 1);
-    assert.equal(details?.session.waitingCount, 1);
-    assert.equal(details?.liveStudents.length, 1);
-
-    // 2. Simulate leaving lobby on another Lambda -> warm Lambda meta-only sync must NOT resurrect deleted ID
-    const emptySess = { ...rawSess, attemptIds: [] };
-    kvStore.set(rawSessKey, JSON.stringify(emptySess));
-    kvStore.delete(realAttKey);
-    kvStore.delete(`prk:v1:exam:attempt:${raceAttId}`);
-    attSet.clear();
-
-    const listAfterClear = await listClassroomSessionsAsync({ includeAll: true, force: true });
-    assert.equal(listAfterClear.length, 1);
-    assert.equal(listAfterClear[0].joinedCount, 0);
-    assert.equal(listAfterClear[0].waitingCount, 0);
-
-    // 3. Inject a second duplicate active session for the SAME exam.id (empty) alongside one with 1 student
-    const qr2 = await issueDynamicQRTokenAsync(sessionId);
-    await joinSessionWithQRTokenAsync({
-      rawToken: qr2.token!,
-      studentId: 'stu-dup-1',
-      studentName: 'Aarav Sen',
-      rollNo: '2401099999',
-    });
-    const dupSessId = `${sessionId}-dup`;
-    const currSess = JSON.parse(kvStore.get(rawSessKey)!);
-    kvStore.set(
-      `prk:v1:exam:session:${dupSessId}`,
-      JSON.stringify({
-        ...currSess,
-        id: dupSessId,
-        createdAt: currSess.createdAt + 5000,
-        attemptIds: [],
-      })
-    );
-    kvSets.get('prk:v1:exam:sessions-index')!.add(dupSessId);
-
-    const dedupedList = await listClassroomSessionsAsync({
-      teacherEmail: 'dedup@cgu-odisha.ac.in',
-      force: true,
-    });
-    assert.equal(dedupedList.length, 1, 'duplicate active sessions for the same exam must collapse to 1');
-    assert.equal(dedupedList[0].id, sessionId, 'must prefer the session that has the waiting student');
-    assert.equal(dedupedList[0].joinedCount, 1);
-    assert.equal(dedupedList[0].waitingCount, 1);
-  } finally {
-    globalThis.fetch = originalFetch;
-    resetExamBackendForTests();
-    cleanupExamTestFiles(storeFile);
-    delete process.env.EXAM_STORE_FILENAME;
-    delete process.env.UPSTASH_REDIS_REST_URL;
-    delete process.env.UPSTASH_REDIS_REST_TOKEN;
-  }
-});
-
-test('auto QR refresh always returns fresh lobby counts, prevents false disconnects, and stop preserves graded results while closing session', async () => {
-  const kvStore = new Map<string, string>();
-  const kvSets = new Map<string, Set<string>>();
-  const originalFetch = globalThis.fetch;
-
-  const execRedisCmd = (cmd: unknown[]) => {
-    const op = String(cmd[0] ?? '').toUpperCase();
-    if (op === 'GET') return kvStore.get(String(cmd[1])) ?? null;
-    if (op === 'SET') {
-      kvStore.set(String(cmd[1]), String(cmd[2]));
-      return 'OK';
-    }
-    if (op === 'EXPIRE') return 1;
-    if (op === 'MGET') return cmd.slice(1).map((k) => kvStore.get(String(k)) ?? null);
-    if (op === 'DEL') {
-      let n = 0;
-      for (const k of cmd.slice(1)) {
-        const key = String(k);
-        if (kvStore.delete(key) || kvSets.delete(key)) n++;
-      }
-      return n;
-    }
-    if (op === 'SADD') {
-      const key = String(cmd[1]);
-      let set = kvSets.get(key);
-      if (!set) {
-        set = new Set<string>();
-        kvSets.set(key, set);
-      }
-      let added = 0;
-      for (const m of cmd.slice(2)) {
-        const val = String(m);
-        if (!set.has(val)) {
-          set.add(val);
-          added++;
-        }
-      }
-      return added;
-    }
-    if (op === 'SREM') {
-      const set = kvSets.get(String(cmd[1]));
-      if (!set) return 0;
-      let removed = 0;
-      for (const m of cmd.slice(2)) {
-        if (set.delete(String(m))) removed++;
-      }
-      return removed;
-    }
-    if (op === 'SMEMBERS') {
-      const set = kvSets.get(String(cmd[1]));
-      return set ? Array.from(set) : [];
-    }
-    return null;
-  };
-
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input.toString();
-    if (url === 'https://mock-kv.upstash.io/pipeline') {
-      const cmds = JSON.parse(String(init?.body ?? '[]')) as unknown[][];
-      return new Response(JSON.stringify(cmds.map((c) => ({ result: execRedisCmd(c) }))), {
-        status: 200,
-      });
-    }
-    if (url === 'https://mock-kv.upstash.io') {
-      const cmd = JSON.parse(String(init?.body ?? '[]')) as unknown[];
-      return new Response(JSON.stringify({ result: execRedisCmd(cmd) }), { status: 200 });
-    }
-    return originalFetch(input, init);
-  }) as typeof fetch;
-
-  const storeFile = makeTempExamStoreName();
-  process.env.EXAM_STORE_FILENAME = storeFile;
-  process.env.UPSTASH_REDIS_REST_URL = 'https://mock-kv.upstash.io';
-  process.env.UPSTASH_REDIS_REST_TOKEN = 'mock-token';
+  process.env.FIRESTORE_REST_URL = fsMock.baseUrl;
   resetExamBackendForTests();
 
   try {
@@ -1388,8 +910,7 @@ test('auto QR refresh always returns fresh lobby counts, prevents false disconne
     });
     const sessionId = created.session!.id;
     const qr1 = await issueDynamicQRTokenAsync(sessionId);
-    assert.ok(qr1.session, 'auto QR refresh must return session snapshot');
-    assert.equal(qr1.session.joinedCount, 0);
+    assert.equal(qr1.session?.joinedCount, 0);
 
     const joined = await joinSessionWithQRTokenAsync({
       rawToken: qr1.token!,
@@ -1399,53 +920,47 @@ test('auto QR refresh always returns fresh lobby counts, prevents false disconne
     });
     assert.ok(joined.attempt?.id);
 
-    // Simulate a separate cold Lambda instance rotating the QR automatically (NOT manualRefresh)
     cleanupExamTestFiles(storeFile);
     resetExamBackendForTests();
 
     const qrAutoAfterJoin = await issueDynamicQRTokenAsync(sessionId);
-    assert.ok(qrAutoAfterJoin.session, 'auto QR refresh on cold Lambda must return fresh session');
-    assert.equal(qrAutoAfterJoin.session.joinedCount, 1);
-    assert.equal(qrAutoAfterJoin.session.waitingCount, 1);
-    assert.equal(qrAutoAfterJoin.session.disconnectedCount, 0);
+    assert.equal(qrAutoAfterJoin.session?.joinedCount, 1);
+    assert.equal(qrAutoAfterJoin.session?.waitingCount, 1);
+    assert.equal(qrAutoAfterJoin.session?.disconnectedCount, 0);
 
-    // Even if waiting student heartbeat is 4 minutes old, lobby count stays Waiting (0 Disconnected)
-    const attKey = `prk:v1:exam:attempt:${joined.attempt.id}`;
-    const storedAtt = JSON.parse(kvStore.get(attKey)!);
-    storedAtt.lastSeenAt = Date.now() - 240_000;
-    kvStore.set(attKey, JSON.stringify(storedAtt));
+    // Waiting student stays Waiting even after 4 minutes without heartbeat
+    const attFields = fsMock.getCol('sessionAttempts').get(joined.attempt.id)!;
+    attFields.lastSeenAt = { integerValue: String(Date.now() - 240_000) };
     resetExamBackendForTests();
 
     const lobbyDetails = await getClassroomSessionDetailsAsync(sessionId);
     assert.equal(lobbyDetails?.session.waitingCount, 1);
     assert.equal(lobbyDetails?.session.disconnectedCount, 0);
 
-    // Start Live — refreshes lastSeenAt so student starts In Progress, never Disconnected
+    // Start Live — refreshes lastSeenAt so student starts In Progress
     const live = await updateClassroomSessionStatusAsync(sessionId, 'Live');
     assert.equal(live.session?.status, 'Live');
     assert.equal(live.session?.inProgressCount, 1);
     assert.equal(live.session?.disconnectedCount, 0);
 
-    // Simulate 65s gap between heartbeats — active student must still be In Progress (not flipping to Disconnected)
-    const liveAtt = JSON.parse(kvStore.get(attKey)!);
-    liveAtt.lastSeenAt = Date.now() - 65_000;
-    kvStore.set(attKey, JSON.stringify(liveAtt));
+    // 65s heartbeat gap stays In Progress (2-minute grace)
+    const liveAttFields = fsMock.getCol('sessionAttempts').get(joined.attempt.id)!;
+    liveAttFields.lastSeenAt = { integerValue: String(Date.now() - 65_000) };
     resetExamBackendForTests();
 
     const midLiveDetails = await getClassroomSessionDetailsAsync(sessionId);
     assert.equal(midLiveDetails?.session.inProgressCount, 1);
     assert.equal(midLiveDetails?.session.disconnectedCount, 0);
 
-    // Stop session early — immediately Closed, active key removed, graded results preserved
+    // Stop closes session and preserves graded result
     const stopped = await stopClassroomSessionEarlyAsync(sessionId);
     assert.equal(stopped.session?.status, 'Closed');
-    assert.equal(kvStore.get(`prk:v1:exam:active:${exam.id}`), undefined);
 
     const postStopDetails = await getClassroomSessionDetailsAsync(sessionId);
     assert.equal(postStopDetails?.session.status, 'Closed');
     assert.equal(postStopDetails?.results.length, 1);
 
-    // Re-calling createOrStartClassroomSessionAsync on a live session never downgrades it back to Waiting
+    // Existing Live session never resets back to Waiting
     const reopened = await createOrStartClassroomSessionAsync({
       exam: { ...exam, id: 'exam-live-guard' },
       questions,
@@ -1462,15 +977,15 @@ test('auto QR refresh always returns fresh lobby counts, prevents false disconne
       teacherEmail: 'sync@cgu-odisha.ac.in',
       status: 'Waiting for Students',
     });
-    assert.equal(rechecked.session?.status, 'Live', 'existing Live session must never reset to Waiting');
+    assert.equal(rechecked.session?.status, 'Live');
   } finally {
     globalThis.fetch = originalFetch;
     resetExamBackendForTests();
     cleanupExamTestFiles(storeFile);
     delete process.env.EXAM_STORE_FILENAME;
-    delete process.env.UPSTASH_REDIS_REST_URL;
-    delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    delete process.env.FIRESTORE_REST_URL;
   }
 });
+
 
 

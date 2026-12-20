@@ -4,6 +4,7 @@ import {
   createOrStartClassroomSessionAsync,
   deleteClassroomSessionsByExamIdAsync,
   listClassroomSessionsAsync,
+  listDeletedExamIds,
 } from '@/lib/exam-backend';
 import { verifySessionToken } from '@/lib/auth-backend';
 import { extractAuthTokenFromRequest, verifyCookieCsrf } from '@/lib/auth-cookie';
@@ -27,24 +28,28 @@ export async function GET(req: NextRequest) {
     const force = req.nextUrl.searchParams.get('fresh') === '1';
 
     if (actor.role === 'admin') {
+      const sessions = await listClassroomSessionsAsync({
+        teacherEmail: queryTeacherEmail || undefined,
+        includeAll: !queryTeacherEmail,
+        force,
+      });
       return NextResponse.json(
         {
-          sessions: await listClassroomSessionsAsync({
-            teacherEmail: queryTeacherEmail || undefined,
-            includeAll: !queryTeacherEmail,
-            force,
-          }),
+          sessions,
+          deletedExamIds: listDeletedExamIds(),
         },
         { headers: { 'Cache-Control': 'no-store, max-age=0' } }
       );
     }
 
+    const sessions = await listClassroomSessionsAsync({
+      teacherEmail: actor.email,
+      force,
+    });
     return NextResponse.json(
       {
-        sessions: await listClassroomSessionsAsync({
-          teacherEmail: actor.email,
-          force,
-        }),
+        sessions,
+        deletedExamIds: listDeletedExamIds(),
       },
       { headers: { 'Cache-Control': 'no-store, max-age=0' } }
     );

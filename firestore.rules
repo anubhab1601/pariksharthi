@@ -485,5 +485,35 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow delete: if isAdmin() && isValidId(configId);
     }
+
+    // Unified Classroom Session Storage (Server Service Account / Authorized Admin)
+    // All browser mutations go through authenticated Next.js API routes that verify role & ownership.
+    // Direct client access is restricted strictly to administrators with verified emails.
+    match /classroomSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(sessionId);
+    }
+
+    match /sessionAttempts/{attemptId} {
+      allow get: if isValidId(attemptId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(attemptId);
+    }
+
+    match /deletedExams/{examId} {
+      allow get: if isValidId(examId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(examId);
+    }
+
+    // Server-Only Managed Account & Platform State Collections (never exposed to browser clients)
+    match /managedAccounts/{accountId} {
+      allow read, write: if false;
+    }
+
+    match /platformState/{docId} {
+      allow read, write: if false;
+    }
   }
 }

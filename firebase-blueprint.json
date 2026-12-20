@@ -197,6 +197,59 @@
         "enableAiAssistantForFaculty",
         "updatedAt"
       ]
+    },
+    "ClassroomSession": {
+      "title": "ClassroomSession",
+      "description": "Authoritative classroom exam session persisted in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "teacherName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Waiting for Students", "Live", "Closed"] },
+        "createdAt": { "type": "number" },
+        "attemptIds": { "type": "array" }
+      },
+      "required": ["id", "examId", "status", "createdAt", "attemptIds"]
+    },
+    "SessionAttempt": {
+      "title": "SessionAttempt",
+      "description": "Authoritative student attempt and graded result for a classroom session.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["waiting", "in_progress", "submitted"] },
+        "startedAt": { "type": "number" },
+        "lastSeenAt": { "type": "number" }
+      },
+      "required": ["id", "sessionId", "examId", "studentId", "status", "startedAt", "lastSeenAt"]
+    },
+    "DeletedExam": {
+      "title": "DeletedExam",
+      "description": "Tombstone preventing deleted examinations from reappearing in reports or live monitoring.",
+      "type": "object",
+      "properties": {
+        "examId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deletedAt": { "type": "number" },
+        "deletedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["examId", "deletedAt"]
+    },
+    "ManagedAccount": {
+      "title": "ManagedAccount",
+      "description": "Server-only account record accessed exclusively via service account credentials.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["student", "teacher", "admin"] },
+        "status": { "type": "string", "enum": ["Active", "Deactivated"] }
+      },
+      "required": ["id", "email", "role", "status"]
     }
   },
   "firestore": {
@@ -231,6 +284,26 @@
     "/platformConfig/{configId}": {
       "schema": { "$ref": "#/entities/PlatformSettingsDoc" },
       "description": "Global platform policies managed by administrators."
+    },
+    "/classroomSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ClassroomSession" },
+      "description": "Authoritative live/waiting/closed classroom exam sessions."
+    },
+    "/sessionAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/SessionAttempt" },
+      "description": "Authoritative student attempt records and graded results."
+    },
+    "/deletedExams/{examId}": {
+      "schema": { "$ref": "#/entities/DeletedExam" },
+      "description": "Deletion tombstones so removed examinations never reappear."
+    },
+    "/managedAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/ManagedAccount" },
+      "description": "Server-only account records locked from direct client access."
+    },
+    "/platformState/{docId}": {
+      "schema": { "$ref": "#/entities/ManagedAccount" },
+      "description": "Server-only platform state locked from direct client access."
     }
   }
 }

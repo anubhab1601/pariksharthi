@@ -32,7 +32,7 @@ interface NavItem {
 
 export function TeacherShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const { teacherProfile, examinations, updateExamination } = usePariksharthi();
+  const { teacherProfile, examinations, updateExamination, deleteExamination } = usePariksharthi();
   const { signOutUser, authUser, authToken, authReady } = useFirebase();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [serverActiveLiveCount, setServerActiveLiveCount] = useState<number | null>(null);
@@ -53,15 +53,24 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
       }
       const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
       const url = options?.fresh ? '/api/sessions?fresh=1' : '/api/sessions';
-      const res = await safeFetchJson<{ sessions?: PublicClassroomSession[] }>(url, {
+      const res = await safeFetchJson<{
+        sessions?: PublicClassroomSession[];
+        deletedExamIds?: string[];
+      }>(url, {
         cache: 'no-store',
         headers,
       });
       if (!res.ok || !res.data?.sessions) return;
 
-      const sessions = options?.deletedExamId
-        ? res.data.sessions.filter((s) => s.examId !== options.deletedExamId)
-        : res.data.sessions;
+      const deletedSet = new Set(res.data.deletedExamIds ?? []);
+      if (options?.deletedExamId) {
+        deletedSet.add(options.deletedExamId);
+      }
+      for (const id of deletedSet) {
+        deleteExamination(id);
+      }
+
+      const sessions = res.data.sessions.filter((s) => !deletedSet.has(s.examId));
       const activeSessions = sessions.filter((s) => s.status !== 'Closed');
       setServerActiveLiveCount(activeSessions.length);
 
@@ -74,6 +83,7 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
         }
       }
       for (const exam of examinationsRef.current) {
+        if (deletedSet.has(exam.id)) continue;
         if (exam.status === 'Live' && !activeExamIds.has(exam.id)) {
           const closedSession = closedByExamId.get(exam.id);
           if (closedSession) {
@@ -90,7 +100,7 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [authReady, isTeacher, authToken, updateExamination]
+    [authReady, isTeacher, authToken, updateExamination, deleteExamination]
   );
 
   useEffect(() => {
