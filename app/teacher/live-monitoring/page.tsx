@@ -179,19 +179,28 @@ export default function LiveMonitoringPage() {
     [selectedSessionId, authToken, updateExamination, syncServerClockFromSessions]
   );
 
+  const selectedSessionStatus = useMemo(
+    () =>
+      selectedSessionId
+        ? sessions.find((s) => s.id === selectedSessionId)?.status ?? null
+        : null,
+    [selectedSessionId, sessions]
+  );
+
   useEffect(() => {
     const initial = window.setTimeout(() => {
       void fetchSessionsAndRoster();
     }, 0);
+    const pollIntervalMs = selectedSessionStatus === 'Waiting for Students' ? 3000 : 8000;
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void fetchSessionsAndRoster();
-    }, 8000);
+    }, pollIntervalMs);
     return () => {
       window.clearTimeout(initial);
       window.clearInterval(interval);
     };
-  }, [fetchSessionsAndRoster]);
+  }, [fetchSessionsAndRoster, selectedSessionStatus]);
 
   const ongoingSessions = useMemo(() => {
     return [...sessions]

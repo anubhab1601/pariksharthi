@@ -22,7 +22,10 @@ export async function GET(
   const { attemptId } = await context.params;
   const attempt = await getAttemptStateAsync(attemptId);
   if (!attempt) {
-    return NextResponse.json({ error: 'Examination attempt not found.' }, { status: 404 });
+    return NextResponse.json(
+      { error: 'Examination attempt not found.' },
+      { status: 404, headers: { 'Cache-Control': 'no-store, max-age=0' } }
+    );
   }
   const isOwner =
     attempt.studentId === actor.id ||
@@ -30,8 +33,11 @@ export async function GET(
   if (!isOwner) {
     return NextResponse.json(
       { error: 'You do not have permission to access this examination attempt.' },
-      { status: 403 }
+      { status: 403, headers: { 'Cache-Control': 'no-store, max-age=0' } }
     );
   }
-  return NextResponse.json({ attempt });
+  return NextResponse.json(
+    { attempt },
+    { headers: { 'Cache-Control': 'no-store, max-age=0' } }
+  );
 }

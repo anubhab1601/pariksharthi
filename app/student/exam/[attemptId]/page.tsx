@@ -169,24 +169,48 @@ export default function StrictStudentExamPage() {
     };
   }, [attemptId, syncFromServerAttempt]);
 
-  // Waiting Room poller: poll every 4s so students unlock promptly when faculty clicks Start Live without spamming Redis
+  // Waiting Room poller: poll every 2s (+ immediate wake-up on focus/visibility/online) so students unlock promptly on Start Live
   useEffect(() => {
-    if (!attempt || attempt.status !== 'waiting') return;
-    const poll = window.setInterval(async () => {
-      if (document.visibilityState === 'hidden') return;
-      const result = await safeFetchJson<{ attempt?: PublicStudentAttempt }>(
-        `/api/attempts/${attemptId}`,
-        { cache: 'no-store' }
-      );
-      if (result.ok && result.data?.attempt) {
-        const incoming = result.data.attempt;
-        if (incoming.status !== 'waiting') {
-          syncFromServerAttempt(incoming);
+    if (attempt?.status !== 'waiting') return;
+    let inFlight = false;
+    const checkWaitingStatus = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const result = await safeFetchJson<{ attempt?: PublicStudentAttempt }>(
+          `/api/attempts/${attemptId}`,
+          { cache: 'no-store' }
+        );
+        if (result.ok && result.data?.attempt) {
+          const incoming = result.data.attempt;
+          if (incoming.status !== 'waiting') {
+            syncFromServerAttempt(incoming);
+          }
         }
+      } finally {
+        inFlight = false;
       }
-    }, 4000);
-    return () => window.clearInterval(poll);
-  }, [attempt, attemptId, syncFromServerAttempt]);
+    };
+
+    const poll = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void checkWaitingStatus();
+    }, 2000);
+    const onWake = () => {
+      if (document.visibilityState !== 'hidden') {
+        void checkWaitingStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('online', onWake);
+    return () => {
+      window.clearInterval(poll);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('online', onWake);
+    };
+  }, [attempt?.status, attemptId, syncFromServerAttempt]);
 
   // Background heartbeat & shared-timer sync every 4s while live
   useEffect(() => {

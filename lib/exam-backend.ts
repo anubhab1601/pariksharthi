@@ -2452,6 +2452,7 @@ declare global {
 
 const KV_ALL_SESSIONS_CACHE_TTL_MS = 10_000;
 const KV_SESSION_FULL_CACHE_TTL_MS = 3_000;
+const KV_WAITING_POLL_CACHE_TTL_MS = 1_000;
 const KV_SESSION_META_CACHE_TTL_MS = 8_000;
 const KV_ATTEMPT_CACHE_TTL_MS = 3_000;
 const KV_WAITING_HEARTBEAT_WRITE_MS = 60_000;
@@ -2574,8 +2575,13 @@ async function kvSyncSessionAndAttempts(
   const cache = getKvCache();
   const now = Date.now();
   const lastSync = cache.sessionFullAt.get(sessionId) ?? 0;
-  if (!options?.force && now - lastSync < KV_SESSION_FULL_CACHE_TTL_MS && state.sessions.has(sessionId)) {
-    return state.sessions.get(sessionId) ?? null;
+  const cachedSession = state.sessions.get(sessionId);
+  const fullCacheTtlMs =
+    cachedSession?.status === 'Waiting for Students'
+      ? KV_WAITING_POLL_CACHE_TTL_MS
+      : KV_SESSION_FULL_CACHE_TTL_MS;
+  if (!options?.force && now - lastSync < fullCacheTtlMs && cachedSession) {
+    return cachedSession;
   }
 
   return coalesceKvRead(`sess-full:${sessionId}`, async () => {
@@ -2757,14 +2763,19 @@ async function kvHydrateAttemptAndSession(
   const state = initBackend();
   const cache = getKvCache();
   const now = Date.now();
+  const cachedAttempt = state.attempts.get(attemptId);
   const knownSessionId =
-    cache.attemptSessionId.get(attemptId) ?? state.attempts.get(attemptId)?.sessionId;
+    cache.attemptSessionId.get(attemptId) ?? cachedAttempt?.sessionId;
   const lastAttemptSync = cache.attemptAt.get(attemptId) ?? 0;
+  const isWaitingCached = cachedAttempt?.status === 'waiting';
+  const attemptCacheTtlMs = isWaitingCached
+    ? KV_WAITING_POLL_CACHE_TTL_MS
+    : KV_ATTEMPT_CACHE_TTL_MS;
 
   if (
     !options?.force &&
-    now - lastAttemptSync < KV_ATTEMPT_CACHE_TTL_MS &&
-    state.attempts.has(attemptId) &&
+    now - lastAttemptSync < attemptCacheTtlMs &&
+    cachedAttempt &&
     knownSessionId &&
     state.sessions.has(knownSessionId)
   ) {
@@ -2775,13 +2786,40 @@ async function kvHydrateAttemptAndSession(
     let rawAtt: string | null = null;
     let rawSess: string | null = null;
 
+    // While waiting in lobby, check ONLY the session key (1 Redis GET instead of 2).
+    // The moment faculty clicks Start Live or closes the session, fetch the fresh attempt too.
+    if (!options?.force && isWaitingCached && knownSessionId) {
+      rawSess = await kvGetString(kvSessionKey(knownSessionId));
+      if (rawSess) {
+        try {
+          const sess = JSON.parse(rawSess) as StoredClassroomSession;
+          state.sessions.set(sess.id, sess);
+          state.exams.set(sess.exam.id, sess.exam);
+          if (sess.status !== 'Closed') {
+            state.activeSessionByExamId.set(sess.exam.id, sess.id);
+          }
+          cache.sessionMetaAt.set(sess.id, Date.now());
+          if (sess.status === 'Waiting for Students') {
+            cache.attemptAt.set(attemptId, Date.now());
+            return;
+          }
+        } catch {
+          rawSess = null;
+        }
+      }
+    }
+
     if (knownSessionId) {
-      const pipe = await kvPipeline([
-        ['GET', kvAttemptKey(attemptId)],
-        ['GET', kvSessionKey(knownSessionId)],
-      ]);
-      rawAtt = pipe && typeof pipe[0] === 'string' ? pipe[0] : null;
-      rawSess = pipe && typeof pipe[1] === 'string' ? pipe[1] : null;
+      if (rawSess) {
+        rawAtt = await kvGetString(kvAttemptKey(attemptId));
+      } else {
+        const pipe = await kvPipeline([
+          ['GET', kvAttemptKey(attemptId)],
+          ['GET', kvSessionKey(knownSessionId)],
+        ]);
+        rawAtt = pipe && typeof pipe[0] === 'string' ? pipe[0] : null;
+        rawSess = pipe && typeof pipe[1] === 'string' ? pipe[1] : null;
+      }
     } else {
       rawAtt = await kvGetString(kvAttemptKey(attemptId));
     }

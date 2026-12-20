@@ -160,10 +160,11 @@ export default function ExamMonitorPage() {
         window.clearTimeout(initial);
       };
     }
+    const pollIntervalMs = session?.status === 'Waiting for Students' ? 3000 : 8000;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       void fetchLive();
-    }, 8000);
+    }, pollIntervalMs);
     return () => {
       window.clearTimeout(initial);
       window.clearInterval(timer);

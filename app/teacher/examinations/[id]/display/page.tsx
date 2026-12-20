@@ -547,15 +547,25 @@ export default function ClassroomQRDisplayPage() {
         }
       }
     };
+    const pollIntervalMs = session.status === 'Waiting for Students' ? 2000 : 5000;
     const initial = window.setTimeout(() => {
       void pollOnce();
     }, 0);
     const poller = window.setInterval(() => {
       void pollOnce();
-    }, 5000);
+    }, pollIntervalMs);
+    const onWake = () => {
+      if (document.visibilityState !== 'hidden') {
+        void pollOnce();
+      }
+    };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
     return () => {
       window.clearTimeout(initial);
       window.clearInterval(poller);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
     };
   }, [
     session?.id,

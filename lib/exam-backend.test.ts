@@ -911,14 +911,30 @@ test('Redis command amplification stays minimal for QR rotation and attempt stat
 
     const attemptCold = await getAttemptStateAsync(attemptId);
     assert.ok(attemptCold);
+    assert.equal(attemptCold.status, 'waiting');
     assert.equal(cmdLog.filter((op) => op === 'SET').length, 0);
 
     cmdLog.length = 0;
     await getAttemptStateAsync(attemptId);
     assert.equal(cmdLog.length, 0);
 
+    // Waiting-state poll past 1s TTL checks only the session key (1 GET, no attempt fetch while still waiting)
+    const origNow = Date.now;
+    try {
+      Date.now = () => origNow() + 1_200;
+      cmdLog.length = 0;
+      const stillWaiting = await getAttemptStateAsync(attemptId);
+      assert.equal(stillWaiting?.status, 'waiting');
+      assert.equal(cmdLog.filter((op) => op === 'GET').length, 1);
+      assert.equal(cmdLog.filter((op) => op === 'SET').length, 0);
+    } finally {
+      Date.now = origNow;
+    }
+
     // 3. Submitted attempt read from a cold instance must NOT trigger repeated SET writes
     await updateClassroomSessionStatusAsync(sessionId, 'Live');
+    const unlockedWait = await getAttemptStateAsync(attemptId);
+    assert.equal(unlockedWait?.status, 'in_progress');
     const submittedRes = await submitAttemptExplicitlyAsync(attemptId, {
       questionId: 'q-test-1',
       selectedDisplayIndices: [0],
