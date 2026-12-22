@@ -321,6 +321,9 @@ export default function LiveMonitoringPage() {
 
   const counts = useMemo(() => {
     const waiting = roster.filter((s) => s.status === 'Waiting').length;
+    const joined = roster.filter(
+      (s) => s.status !== 'Waiting' && s.status !== 'Not Started'
+    ).length;
     const flagged = roster.filter(
       (s) => s.status === 'Requires Attention' || s.violationsCount > 0
     ).length;
@@ -329,7 +332,7 @@ export default function LiveMonitoringPage() {
     ).length;
     const submitted = roster.filter((s) => s.status === 'Submitted').length;
     const disconnected = roster.filter((s) => s.status === 'Disconnected').length;
-    return { total: roster.length, waiting, flagged, inProgress, submitted, disconnected };
+    return { total: roster.length, joined, waiting, flagged, inProgress, submitted, disconnected };
   }, [roster]);
 
   const filteredStudents = useMemo(() => {
@@ -540,8 +543,6 @@ export default function LiveMonitoringPage() {
               const inProgress = sess.inProgressCount;
               const flagged = sess.flaggedCount;
               const submitted = sess.submittedCount;
-              const disconnected = sess.disconnectedCount;
-
               const waiting = sess.waitingCount ?? 0;
 
               return (
@@ -565,13 +566,7 @@ export default function LiveMonitoringPage() {
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-5 gap-2 pt-3 border-t border-outline-variant">
-                    <div>
-                      <p className="font-label text-[11px] text-on-surface-variant">Waiting</p>
-                      <p className="font-headline text-lg font-bold text-warning tabular-nums">
-                        {waiting}
-                      </p>
-                    </div>
+                  <div className="grid grid-cols-3 gap-2 pt-3 border-t border-outline-variant">
                     <div>
                       <p className="font-label text-[11px] text-on-surface-variant">In Progress</p>
                       <p className="font-headline text-lg font-bold text-primary tabular-nums">
@@ -594,20 +589,12 @@ export default function LiveMonitoringPage() {
                         {submitted}
                       </p>
                     </div>
-                    <div>
-                      <p className="font-label text-[11px] text-on-surface-variant">Offline</p>
-                      <p
-                        className={`font-headline text-lg font-bold tabular-nums ${
-                          disconnected > 0 ? 'text-error' : 'text-on-surface-variant'
-                        }`}
-                      >
-                        {disconnected}
-                      </p>
-                    </div>
                   </div>
 
                   <div className="flex items-center justify-between text-xs text-on-surface-variant">
-                    <span className="tabular-nums">{joined} joined</span>
+                    <span className="tabular-nums">
+                      {joined} joined{waiting > 0 ? ` · ${waiting} waiting` : ''}
+                    </span>
                     <span className="font-label font-medium text-primary">View Students</span>
                   </div>
                 </button>
@@ -739,17 +726,11 @@ export default function LiveMonitoringPage() {
         </div>
       )}
 
-      <section aria-label="Live Session Counts" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <section aria-label="Live Session Counts" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
           <p className="font-label text-xs text-on-surface-variant">Joined</p>
           <p className="font-headline text-2xl font-bold text-on-surface tabular-nums mt-1">
-            {counts.total}
-          </p>
-        </div>
-        <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
-          <p className="font-label text-xs text-on-surface-variant">Waiting</p>
-          <p className="font-headline text-2xl font-bold text-warning tabular-nums mt-1">
-            {counts.waiting}
+            {counts.joined}
           </p>
         </div>
         <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
@@ -772,16 +753,6 @@ export default function LiveMonitoringPage() {
           <p className="font-label text-xs text-on-surface-variant">Submitted</p>
           <p className="font-headline text-2xl font-bold text-success tabular-nums mt-1">
             {counts.submitted}
-          </p>
-        </div>
-        <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
-          <p className="font-label text-xs text-on-surface-variant">Disconnected</p>
-          <p
-            className={`font-headline text-2xl font-bold tabular-nums mt-1 ${
-              counts.disconnected > 0 ? 'text-error' : 'text-on-surface-variant'
-            }`}
-          >
-            {counts.disconnected}
           </p>
         </div>
       </section>

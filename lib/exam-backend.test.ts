@@ -24,6 +24,7 @@ import {
   listPublishedResultsForStudent,
   listPublishedResultsForStudentAsync,
   listStudentAttemptHistory,
+  markAttemptEnteredFullscreenAsync,
   resetExamBackendForTests,
   stopClassroomSessionEarlyAsync,
   submitAttemptExplicitly,
@@ -605,7 +606,7 @@ test('unified Firebase Firestore sync keeps classroom sessions, QR joins, and lo
     resetExamBackendForTests();
     const details = await getClassroomSessionDetailsAsync(sessionId);
     assert.ok(details?.session, 'Lambda C must load session without 404 not found');
-    assert.equal(details.session.joinedCount, 1);
+    assert.equal(details.session.joinedCount, 0);
     assert.equal(details.session.waitingCount, 1);
     assert.equal(details.liveStudents.length, 1);
 
@@ -614,11 +615,19 @@ test('unified Firebase Firestore sync keeps classroom sessions, QR joins, and lo
     resetExamBackendForTests();
     const liveRes = await updateClassroomSessionStatusAsync(sessionId, 'Live');
     assert.equal(liveRes.session?.status, 'Live');
+    // Before student enters fullscreen exam mode, they stay in Waiting (not Joined yet)
+    assert.equal(liveRes.session?.waitingCount, 1);
+    assert.equal(liveRes.session?.joinedCount, 0);
 
     process.env.EXAM_STORE_FILENAME = storeB;
     resetExamBackendForTests();
     const attemptLive = await getAttemptStateAsync(joined.attempt.id);
     assert.equal(attemptLive?.status, 'in_progress');
+
+    // Once student enters fullscreen exam mode, Waiting drops to 0 and Joined increases to 1
+    const entered = await markAttemptEnteredFullscreenAsync(joined.attempt.id);
+    assert.equal(entered.waitingCount, 0);
+    assert.equal(entered.joinedCount, 1);
   } finally {
     globalThis.fetch = originalFetch;
     resetExamBackendForTests();
@@ -780,7 +789,7 @@ test('Firestore write amplification stays minimal for QR rotation and attempt st
     assert.equal(ownerMeta?.teacherEmail, 'opt@cgu-odisha.ac.in');
     const rotated = await issueDynamicQRTokenAsync(sessionId);
     assert.ok(rotated.token);
-    assert.equal(rotated.session?.joinedCount, 1);
+    assert.equal(rotated.session?.joinedCount, 0);
     assert.equal(rotated.session?.waitingCount, 1);
     assert.equal(
       fsMock.opLog.filter((o) => o.method === 'PATCH' || o.path === ':commit').length,
@@ -847,7 +856,7 @@ test('leaving waiting lobby decrements Joined count across Lambdas, blocks leavi
     assert.ok(joined.attempt?.id);
 
     const beforeLeave = await getClassroomSessionDetailsAsync(sessionId);
-    assert.equal(beforeLeave?.session.joinedCount, 1);
+    assert.equal(beforeLeave?.session.joinedCount, 0);
     assert.equal(beforeLeave?.session.waitingCount, 1);
 
     const left = await leaveWaitingAttemptAsync(joined.attempt.id);
@@ -924,7 +933,7 @@ test('auto QR refresh returns fresh lobby counts, prevents false disconnects, an
     resetExamBackendForTests();
 
     const qrAutoAfterJoin = await issueDynamicQRTokenAsync(sessionId);
-    assert.equal(qrAutoAfterJoin.session?.joinedCount, 1);
+    assert.equal(qrAutoAfterJoin.session?.joinedCount, 0);
     assert.equal(qrAutoAfterJoin.session?.waitingCount, 1);
     assert.equal(qrAutoAfterJoin.session?.disconnectedCount, 0);
 
@@ -937,11 +946,17 @@ test('auto QR refresh returns fresh lobby counts, prevents false disconnects, an
     assert.equal(lobbyDetails?.session.waitingCount, 1);
     assert.equal(lobbyDetails?.session.disconnectedCount, 0);
 
-    // Start Live — refreshes lastSeenAt so student starts In Progress
+    // Start Live — before student enters fullscreen, they remain Waiting (0 Joined)
     const live = await updateClassroomSessionStatusAsync(sessionId, 'Live');
     assert.equal(live.session?.status, 'Live');
-    assert.equal(live.session?.inProgressCount, 1);
+    assert.equal(live.session?.waitingCount, 1);
+    assert.equal(live.session?.joinedCount, 0);
     assert.equal(live.session?.disconnectedCount, 0);
+
+    // Student enters exam in fullscreen -> Joined becomes 1, Waiting becomes 0, In Progress becomes 1
+    const fsEntered = await markAttemptEnteredFullscreenAsync(joined.attempt.id);
+    assert.equal(fsEntered.joinedCount, 1);
+    assert.equal(fsEntered.waitingCount, 0);
 
     // 65s heartbeat gap stays In Progress (2-minute grace)
     const liveAttFields = fsMock.getCol('sessionAttempts').get(joined.attempt.id)!;
@@ -949,6 +964,7 @@ test('auto QR refresh returns fresh lobby counts, prevents false disconnects, an
     resetExamBackendForTests();
 
     const midLiveDetails = await getClassroomSessionDetailsAsync(sessionId);
+    assert.equal(midLiveDetails?.session.joinedCount, 1);
     assert.equal(midLiveDetails?.session.inProgressCount, 1);
     assert.equal(midLiveDetails?.session.disconnectedCount, 0);
 

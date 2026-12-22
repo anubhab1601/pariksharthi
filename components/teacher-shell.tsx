@@ -9,7 +9,6 @@ import {
   PlusSquare,
   Activity,
   BarChart3,
-  Users,
   Settings,
   GraduationCap,
   Menu,
@@ -178,12 +177,6 @@ export function TeacherShell({ children }: { children: React.ReactNode }) {
       href: '/teacher/results',
       matchPrefixes: ['/teacher/results'],
       icon: BarChart3,
-    },
-    {
-      label: 'Students',
-      href: '/teacher/students',
-      matchPrefixes: ['/teacher/students'],
-      icon: Users,
     },
     {
       label: 'Settings',

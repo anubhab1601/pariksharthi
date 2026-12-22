@@ -194,6 +194,9 @@ export default function ExamMonitorPage() {
 
   const counts = useMemo(() => {
     const waiting = baseRoster.filter((s) => s.status === 'Waiting').length;
+    const joined = baseRoster.filter(
+      (s) => s.status !== 'Waiting' && s.status !== 'Not Started'
+    ).length;
     const flagged = baseRoster.filter(
       (s) => s.status === 'Requires Attention' || s.violationsCount > 0
     ).length;
@@ -202,7 +205,7 @@ export default function ExamMonitorPage() {
     ).length;
     const submitted = baseRoster.filter((s) => s.status === 'Submitted').length;
     const disconnected = baseRoster.filter((s) => s.status === 'Disconnected').length;
-    return { total: baseRoster.length, waiting, flagged, attempting, submitted, disconnected };
+    return { total: baseRoster.length, joined, waiting, flagged, attempting, submitted, disconnected };
   }, [baseRoster]);
 
   const filteredRoster = useMemo(() => {
@@ -451,17 +454,11 @@ export default function ExamMonitorPage() {
         </div>
       )}
 
-      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
           <p className="font-label text-xs text-on-surface-variant">Joined</p>
           <p className="font-headline text-2xl font-bold text-on-surface tabular-nums mt-1">
-            {counts.total}
-          </p>
-        </div>
-        <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
-          <p className="font-label text-xs text-on-surface-variant">Waiting</p>
-          <p className="font-headline text-2xl font-bold text-warning tabular-nums mt-1">
-            {counts.waiting}
+            {counts.joined}
           </p>
         </div>
         <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
@@ -484,16 +481,6 @@ export default function ExamMonitorPage() {
           <p className="font-label text-xs text-on-surface-variant">Submitted</p>
           <p className="font-headline text-2xl font-bold text-success tabular-nums mt-1">
             {counts.submitted}
-          </p>
-        </div>
-        <div className="bg-surface-container-lowest border border-outline-variant rounded-md p-4">
-          <p className="font-label text-xs text-on-surface-variant">Disconnected</p>
-          <p
-            className={`font-headline text-2xl font-bold tabular-nums mt-1 ${
-              counts.disconnected > 0 ? 'text-error' : 'text-on-surface-variant'
-            }`}
-          >
-            {counts.disconnected}
           </p>
         </div>
       </section>

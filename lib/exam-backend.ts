@@ -99,6 +99,7 @@ interface StoredStudentAttempt {
   violationsCount: number;
   maxTabWarnings: number;
   requireFullscreen: boolean;
+  enteredFullscreenAt?: number;
   detectOverlayBlur: boolean;
   blockCopySelection: boolean;
   showStudentWatermark: boolean;
@@ -424,12 +425,29 @@ function evaluateSessionAutoRelease(
   return mutated;
 }
 
+function hasAttemptEnteredExam(attempt: StoredStudentAttempt): boolean {
+  if (attempt.status === 'submitted') return true;
+  if (attempt.status !== 'in_progress') return false;
+  if (typeof attempt.enteredFullscreenAt === 'number' && attempt.enteredFullscreenAt > 0) {
+    return true;
+  }
+  // Treat attempts that already answered or locked questions as having entered the exam
+  if (
+    Object.values(attempt.answersByQuestionId ?? {}).some((sel) => sel.length > 0) ||
+    (Array.isArray(attempt.lockedQuestionIndices) && attempt.lockedQuestionIndices.length > 0) ||
+    attempt.violationsCount > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function getAttemptLiveStatus(
   attempt: StoredStudentAttempt,
   now: number
 ): LiveSessionStudent['status'] {
   if (attempt.status === 'submitted') return 'Submitted';
-  if (attempt.status === 'waiting') {
+  if (!hasAttemptEnteredExam(attempt)) {
     if (now - attempt.lastSeenAt > WAITING_DISCONNECT_GRACE_MS) return 'Disconnected';
     return 'Waiting';
   }
@@ -515,6 +533,7 @@ function toPublicSession(session: StoredClassroomSession): PublicClassroomSessio
   const { attempts, attemptsAreAuthoritative } = pickCanonicalAttempts(session, state);
 
   let waitingCount = 0;
+  let joinedCount = 0;
   let submittedCount = 0;
   let flaggedCount = 0;
   let inProgressCount = 0;
@@ -523,27 +542,34 @@ function toPublicSession(session: StoredClassroomSession): PublicClassroomSessio
   for (const a of attempts) {
     syncAttemptTimersInternal(a, session, now);
     const liveStatus = getAttemptLiveStatus(a, now);
-    if (a.status === 'waiting') {
-      // Waiting students are counted cleanly in Waiting — never double-counted as Disconnected
+    if (!hasAttemptEnteredExam(a)) {
+      // Students in the waiting lobby or on the fullscreen start gate count in Waiting (not Joined yet)
       waitingCount += 1;
-    } else if (liveStatus === 'Submitted') {
-      submittedCount += 1;
-    } else if (liveStatus === 'Disconnected') {
-      disconnectedCount += 1;
-    } else if (liveStatus === 'Requires Attention') {
-      flaggedCount += 1;
-      inProgressCount += 1;
     } else {
-      inProgressCount += 1;
-    }
-    if (liveStatus === 'Submitted' && a.violationsCount > 0) {
-      flaggedCount += 1;
+      // Only students who actually entered the exam in fullscreen (or submitted) increment Joined
+      joinedCount += 1;
+      if (liveStatus === 'Submitted') {
+        submittedCount += 1;
+      } else if (liveStatus === 'Disconnected') {
+        disconnectedCount += 1;
+      } else if (liveStatus === 'Requires Attention') {
+        flaggedCount += 1;
+        inProgressCount += 1;
+      } else {
+        inProgressCount += 1;
+      }
+      if (liveStatus === 'Submitted' && a.violationsCount > 0) {
+        flaggedCount += 1;
+      }
     }
   }
 
-  const joinedCount = attemptsAreAuthoritative
-    ? attempts.length
-    : Math.max(attempts.length, new Set(session.attemptIds).size);
+  if (!attemptsAreAuthoritative && joinedCount === 0 && waitingCount === 0) {
+    const pendingCount = new Set(session.attemptIds).size;
+    if (session.status === 'Waiting for Students') {
+      waitingCount = pendingCount;
+    }
+  }
 
   return {
     id: session.id,
@@ -705,6 +731,8 @@ export function getClassroomSessionDetails(sessionId: string): {
           ? 'Submitted'
           : attempt.status === 'waiting'
           ? 'In Waiting Room'
+          : !hasAttemptEnteredExam(attempt)
+          ? 'Ready for Fullscreen'
           : liveStatus === 'Disconnected'
           ? 'No heartbeat'
           : `Q${attempt.currentQuestionIndex + 1}`,
@@ -3706,6 +3734,77 @@ export async function leaveWaitingAttemptAsync(attemptId: string): Promise<{
     sessionId,
     joinedCount: updated.joinedCount,
     waitingCount: updated.waitingCount,
+  };
+}
+
+export async function markAttemptEnteredFullscreenAsync(attemptId: string): Promise<{
+  attempt?: PublicStudentAttempt;
+  joinedCount?: number;
+  waitingCount?: number;
+  error?: string;
+  httpStatus?: number;
+}> {
+  await fsHydrateAttemptAndSession(attemptId, { force: true });
+  const state = initBackend();
+  const attempt = state.attempts.get(attemptId);
+  if (!attempt) {
+    return { error: 'Examination attempt not found.', httpStatus: 404 };
+  }
+  const session = state.sessions.get(attempt.sessionId);
+  const now = Date.now();
+  if (session) {
+    syncAttemptTimersInternal(attempt, session, now);
+  }
+  if (attempt.status === 'waiting') {
+    return {
+      attempt: toPublicAttempt(attempt, now),
+      error: 'Examination has not started yet.',
+      httpStatus: 409,
+    };
+  }
+  const firstEntry = !attempt.enteredFullscreenAt;
+  if (firstEntry) {
+    attempt.enteredFullscreenAt = now;
+  }
+  attempt.lastSeenAt = now;
+  if (firstEntry && session && attempt.status === 'in_progress') {
+    const identityLabel = resolveAttemptIdentity(attempt).formatted;
+    session.activityLogs.unshift({
+      id: `log-${now}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: now,
+      message: `${identityLabel} entered the exam in fullscreen.`,
+    });
+  }
+  persistBackendState(state);
+  invalidateSyncAttemptCache(attemptId);
+  if (session) {
+    invalidateSyncSessionCache(session.id);
+  }
+  if (isFirestoreBackendConfigured()) {
+    if (firstEntry && session) {
+      await fsBatchWrite([
+        {
+          type: 'set',
+          collection: FS_ATTEMPTS_COLLECTION,
+          docId: attempt.id,
+          data: serializeAttemptForFirestore(attempt),
+        },
+        {
+          type: 'set',
+          collection: FS_SESSIONS_COLLECTION,
+          docId: session.id,
+          data: serializeSessionForFirestore(session),
+        },
+      ]);
+    } else {
+      await fsPersistSingleAttempt(attempt);
+    }
+  }
+  const updatedSession = session ? toPublicSession(session) : null;
+  return {
+    attempt: toPublicAttempt(attempt, now),
+    joinedCount: updatedSession?.joinedCount,
+    waitingCount: updatedSession?.waitingCount,
   };
 }
 

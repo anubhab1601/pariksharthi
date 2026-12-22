@@ -82,6 +82,7 @@ export default function StrictStudentExamPage() {
   const earlySubmitOpenRef = useRef<boolean>(false);
   const actionSeqRef = useRef<number>(0);
   const advancingRef = useRef<boolean>(false);
+  const fullscreenReportedRef = useRef<boolean>(false);
 
   useEffect(() => {
     attemptRef.current = attempt;
@@ -441,6 +442,17 @@ export default function StrictStudentExamPage() {
     }
   }, [attemptId, router, submitting]);
 
+  const reportEnteredFullscreen = useCallback(() => {
+    if (fullscreenReportedRef.current) return;
+    fullscreenReportedRef.current = true;
+    void safeFetchJson<{ attempt?: PublicStudentAttempt }>(`/api/attempts/${attemptId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ enteredFullscreen: true }),
+    });
+  }, [attemptId]);
+
   const handleStartProtectedExam = async () => {
     setFullscreenError(null);
     const wantsFullscreen = attempt?.requireFullscreen !== false;
@@ -453,6 +465,7 @@ export default function StrictStudentExamPage() {
         if (window.self !== window.top) {
           baselineSizeRef.current = { w: window.innerWidth, h: window.innerHeight };
           setExamStarted(true);
+          reportEnteredFullscreen();
         }
         return;
       }
@@ -460,6 +473,7 @@ export default function StrictStudentExamPage() {
     baselineSizeRef.current = { w: window.innerWidth, h: window.innerHeight };
     setExamStarted(true);
     setPrivacyShieldReason(null);
+    reportEnteredFullscreen();
   };
 
   const handleResumeFromShield = async () => {
